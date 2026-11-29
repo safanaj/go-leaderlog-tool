@@ -111,7 +111,7 @@ The consensus core never changes — only the inputs vary.
 Parity (verified 2026-11, `run_tests.sh` + PLAN.md §5 step 7): koios == db for
 a past epoch (full JSON diff), and node == db == koios for the current epoch.
 f2lb == koios == db for the current epoch and `--all` (PLAN.md §13.5, full
-JSON diffs, 2026-11-29).
+JSON diffs, 2026-11-29 — against the deployed website the same day).
 
 ## Dependencies (and why each exists)
 
