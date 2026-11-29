@@ -30,6 +30,7 @@ var (
 	dbDSN, dbCertFile, dbKeyFile string
 	dbCACertFile                 string
 	nodeSocket, nodeNetwork      string
+	f2lbURL                      string
 
 	tzLoc *time.Location
 )
@@ -52,13 +53,14 @@ func parseFlags() {
 	flag.IntVar(&parallelFactor, "parallel-factor", 30, "concurrency = NumCPU * this")
 	flag.IntVar(&epochNo, "epoch-no", 0, "compute for epoch (a past one)")
 
-	flag.StringVar(&dataSourceStr, "data-source", "koios", "data source: koios, db, or node")
+	flag.StringVar(&dataSourceStr, "data-source", "koios", "data source: koios, db, node, or f2lb")
 	flag.StringVar(&dbDSN, "db-dsn", defaultDBDSN, "Postgres DSN (keyword format) for -data-source db")
 	flag.StringVar(&dbCertFile, "db-cert-file", "", "client TLS certificate for -data-source db (sslcert); env DB_CERT_FILE")
 	flag.StringVar(&dbKeyFile, "db-key-file", "", "client TLS key for -data-source db (sslkey); env DB_KEY_FILE")
 	flag.StringVar(&dbCACertFile, "db-ca-cert-file", "", "CA certificate for -data-source db (sslrootcert); env DB_CA_CERT_FILE")
 	flag.StringVar(&nodeSocket, "node-socket", "", "cardano-node node-to-client socket for -data-source node; env NODE_SOCKET")
 	flag.StringVar(&nodeNetwork, "node-network", "mainnet", "network for -data-source node: mainnet, preprod, preview")
+	flag.StringVar(&f2lbURL, "f2lb-url", "https://f2lb.bardels.me/api/v0", "f2lb website API base URL for -data-source f2lb; env F2LB_API_URL")
 
 	flag.Parse()
 
@@ -69,6 +71,7 @@ func parseFlags() {
 	dbCACertFile = firstNonEmpty(dbCACertFile, os.Getenv("DB_CA_CERT_FILE"))
 	nodeSocket = firstNonEmpty(nodeSocket, os.Getenv("NODE_SOCKET"))
 	nodeNetwork = firstNonEmpty(nodeNetwork, os.Getenv("NODE_NETWORK"))
+	f2lbURL = firstNonEmpty(f2lbURL, os.Getenv("F2LB_API_URL"))
 
 	if (next || prev) && !all {
 		current = false
@@ -107,8 +110,10 @@ func newDataSource(ctx context.Context) (DataSource, error) {
 			return nil, fmt.Errorf("-node-socket is required for -data-source node")
 		}
 		return NewNodeDataSource(ctx, nodeSocket, network)
+	case "f2lb":
+		return NewF2lbDataSource(ctx, f2lbURL)
 	default:
-		return nil, fmt.Errorf("unknown -data-source %q (want koios, db, or node)", dataSourceStr)
+		return nil, fmt.Errorf("unknown -data-source %q (want koios, db, node, or f2lb)", dataSourceStr)
 	}
 }
 

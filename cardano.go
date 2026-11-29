@@ -230,16 +230,24 @@ var eta0Timeout = 15 * time.Second
 // When the endpoint has not yet produced a nonce for the upcoming epoch an
 // empty string is returned (that is not an error).
 func eta0FromHTTP(ctx context.Context) (string, error) {
+	return eta0FromURL(ctx, eta0URL)
+}
+
+// eta0FromURL fetches the candidate nonce from an f2lb-style text endpoint
+// ("<hex>\n", HTTP 404 while it is not yet computable). The koios data
+// source uses the public endpoint; the f2lb data source points this at its
+// own API base, so the -f2lb-url override applies to it as well.
+func eta0FromURL(ctx context.Context, endpoint string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, eta0Timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, eta0URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fetching %s: %w", eta0URL, err)
+		return "", fmt.Errorf("fetching %s: %w", endpoint, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
@@ -248,11 +256,11 @@ func eta0FromHTTP(ctx context.Context) (string, error) {
 	}
 	if res.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return "", fmt.Errorf("%s: HTTP %d: %s", eta0URL, res.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("%s: HTTP %d: %s", endpoint, res.StatusCode, strings.TrimSpace(string(body)))
 	}
 	b, err := io.ReadAll(res.Body)
 	if err != nil {
-		return "", fmt.Errorf("reading %s response: %w", eta0URL, err)
+		return "", fmt.Errorf("reading %s response: %w", endpoint, err)
 	}
 	return strings.TrimSpace(string(b)), nil
 }

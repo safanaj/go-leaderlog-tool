@@ -18,6 +18,9 @@
 #                     optional SMOKE_DB_DSN, SMOKE_DB_EPOCH; with SMOKE_EPOCH +
 #                     SMOKE_POOL + SMOKE_VRF_SEED also diffs koios vs db parity)
 #   SMOKE_NODE_SOCKET run the node data-source smoke against this N2C socket
+#   SMOKE_F2LB=1     run the f2lb data-source smoke (optional F2LB_API_URL,
+#                     default https://f2lb.bardels.me/api/v0; with SMOKE_EPOCH +
+#                     SMOKE_POOL + SMOKE_VRF_SEED also diffs koios vs f2lb parity)
 #
 # Exit status is non-zero if any mandatory step fails.
 
@@ -145,6 +148,34 @@ if [ -n "${SMOKE_NODE_SOCKET:-}" ]; then
   fi
 else
   step "smoke node: SKIPPED (set SMOKE_NODE_SOCKET to run)"
+fi
+
+# --- 5d. optional live f2lb (website API) smoke ----------------------------
+if [ -n "${SMOKE_F2LB:-}" ]; then
+  f2lb_url="${F2LB_API_URL:-https://f2lb.bardels.me/api/v0}"
+  step "smoke: f2lb source nonce (url ${f2lb_url})"
+  nonce=$(./llt --data-source f2lb --f2lb-url "${f2lb_url}" --only-nonce 2>/dev/null || true)
+  if printf '%s' "${nonce}" | grep -Eq '^[0-9a-f]{64}$'; then
+    pass "smoke: f2lb current-epoch nonce = ${nonce}"
+  else
+    fail "smoke: expected 64-hex f2lb nonce, got: ${nonce:-<empty>}"
+    rc=1
+  fi
+
+  if [ -n "${SMOKE_EPOCH:-}" ] && [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
+    step "smoke: koios vs f2lb parity (epoch ${SMOKE_EPOCH})"
+    koios_out=$(./llt --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+    f2lb_out=$(./llt --data-source f2lb --f2lb-url "${f2lb_url}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+    if [ "${koios_out}" = "${f2lb_out}" ]; then
+      pass "smoke: koios and f2lb summaries are identical"
+    else
+      fail "smoke: koios and f2lb summaries differ"
+      diff <(printf '%s\n' "${koios_out}") <(printf '%s\n' "${f2lb_out}") | head -20 || true
+      rc=1
+    fi
+  fi
+else
+  step "smoke f2lb: SKIPPED (set SMOKE_F2LB=1 to run)"
 fi
 
 # --- summary ---------------------------------------------------------------

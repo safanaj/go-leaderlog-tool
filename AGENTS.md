@@ -57,10 +57,12 @@ never a float. This matters for exact reproduction.
 | `cardano.go` | `koiosDataSource` (default source): the Koios (v4) data access + nonce/VRF-hex helpers. **See the koios gotchas below.** |
 | `db.go` | `dbDataSource`: reads the inputs directly from a cexplorer (db-sync) Postgres DB over client-cert TLS (the verified SQL from PLAN.md §1). |
 | `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only; the Mark nonce is the Praos blend `blake2b_256(candidate ‖ lastEpochBlockNonce)`, not the raw `CandidateNonce`). |
+| `f2lb.go` | `f2lbDataSource`: the f2lb website's db-backed `/api/v0` leaderlog endpoints + its node-backed `nonce.next` (see the data-source table). |
 | `timing.go` | Pure slot↔epoch↔time math. Constants: `systemStartUnixEpoch=1506203091`, `EpochLength=432000`, `FirstShelleyEpoch=208`, `SlotInEpochForNextNonce=302400`. |
 | `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). |
 | `main_test.go` | Unit tests: `parseRat`, `parseMode`, `vrfSeedFromCborHex`, the mode-aware VRF input, a parity test asserting the `Prove`+`CheckVRFOutput` pipeline agrees with `IsSlotLeaderFromComponentsWithMode`, and fail-fast tests for the slot sweep (injected `Prove` failure, pre-Shelley epoch rejection, clamped negative `-parallel-factor`). |
 | `cardano_test.go` | Unit tests for `eta0FromHTTP` (httptest server: 200 trim, 404 → "not yet", 5xx/transport/timeout → error, never a panic). |
+| `f2lb_test.go` | Unit tests for the f2lb data source against an httptest fixture of the website's `/api/v0` leaderlog endpoints (happy paths, 404/503 mappings — see the website's error contract in `f2lb.go` — nonce.next 404 → `""`, malformed JSON / bad stake strings, URL validation, constructor ping failure). |
 | `koios_test.go` | End-to-end tests of `koiosDataSource` against an httptest Koios fixture (raw epoch reads, typed pool reads, `KOIOS_API_URL` option mapping, `parseNetwork`). |
 | `db_test.go` | `checkDBCerts` TLS-material validation + `newDataSource` selection errors (no live DB needed). |
 
@@ -88,7 +90,8 @@ Koios, db parity, and node). Env knobs: `SMOKE_EPOCH`, `SMOKE_POOL`,
 CLI flags (see `llt -h`): `-vrf-skey-cborhex`, `-pool-id-bech32`, `-f`
 (rational, default `1/20`), `-consensus` (`cpraos|tpraos|praos`, default
 `cpraos`), `-epoch-no`, `-all|-prev|-current|-next`, `-only-nonce`,
-`-parallel-factor`, `-tz`, and the data-source flags below.
+`-parallel-factor`, `-tz`, `-data-source`, and the data-source flags above
+(`-db-*`, `-node-*`, `-f2lb-url`).
 
 Quirky flag interaction (intentional, pre-existing): if `-prev` or `-next` is
 set without `-all`, `-current` is disabled.
@@ -103,9 +106,12 @@ The consensus core never changes — only the inputs vary.
 | `koios` (default) | — | Koios REST API (v4 client). The candidate nonce for `-next` comes from the `f2lb.bardels.me` HTTP endpoint (Koios does not expose it). |
 | `db` | `-db-dsn` (default: the `internal-db.example.invalid` cexplorer DSN), `-db-cert-file`/`-db-key-file`/`-db-ca-cert-file` (all three **required**; env `DB_DSN`, `DB_CERT_FILE`, `DB_KEY_FILE`, `DB_CA_CERT_FILE`) | cexplorer (cardano-db-sync) Postgres, client-certificate TLS. Uses the SQL verified in PLAN.md §1/§11. **Its candidate nonce only exists once the upcoming epoch actually starts** (epoch_param's E+1 row) — `-next` before the boundary errors "not yet available"; use `koios`/`node` for an early candidate nonce. |
 | `node` | `-node-socket` (**required**; env `NODE_SOCKET`), `-node-network` (`mainnet`\|`preprod`\|`preview`, env `NODE_NETWORK`) | A running cardano-node's N2C Unix socket via gouroboros `localstatequery` (no TLS — N2C is local-only). **Tip-derived**: serves the current epoch end-to-end (Set nonce + tip pool distribution) and the chain-dep-state nonces (Go/Set/Mark for `-only-nonce`), but **not** `-epoch-no`, and `-prev`/`-next` full runs fail loudly on the missing Go/Mark stake snapshots. The tip snapshot is fetched once per process (all methods read one consistent view). |
+| `f2lb` | `-f2lb-url` (default: `https://f2lb.bardels.me/api/v0`; env `F2LB_API_URL`) | The f2lb website's `/api/v0` leaderlog endpoints (go-f2lb-website `pkg/api/v0/leaderlog.go`), db-backed with the same verified SQL as the `db` source — full history, any `-epoch-no` — plus the website's node-socket-backed `nonce.next`, so `--next` gets an **early** candidate nonce. Everything except the VRF skey comes from the website. The constructor pings `/epoch_info` so a wrong URL or a website without its DB connection fails fast. |
 
 Parity (verified 2026-11, `run_tests.sh` + PLAN.md §5 step 7): koios == db for
 a past epoch (full JSON diff), and node == db == koios for the current epoch.
+f2lb == koios == db for the current epoch and `--all` (PLAN.md §13.5, full
+JSON diffs, 2026-11-29).
 
 ## Dependencies (and why each exists)
 
@@ -173,6 +179,14 @@ a past epoch (full JSON diff), and node == db == koios for the current epoch.
   node N2C source (`node`, gouroboros `localstatequery`, tip-derived). The
   E34/VRF/`f`-rational code did not change; koios↔db↔node parity was verified
   by full-JSON diffs (see "Data sources" above).
+- **Fourth data source: f2lb** (PLAN.md §13): the website itself serves the
+  leaderlog inputs — `pkg/db` got the verified queries (parameterized, not
+  `fmt.Sprintf`), `pkg/api/v0` got `/epoch_info`, `/pool_stake` and
+  `/stake_snapshot` (stakes as JSON strings; 404 = not-yet/unknown-pool,
+  503 = db down/behind), and `f2lb.go` speaks that API plus the website's
+  `nonce.next` for the early candidate nonce. `eta0FromHTTP` was generalized
+  to `eta0FromURL` for this. Parity: f2lb == koios == db (full-JSON diffs,
+  current epoch + `--all`). The consensus core did not change.
 
 ## `unused/` (gitignored; ~1.5 GB, not part of the build)
 

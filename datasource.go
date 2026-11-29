@@ -26,6 +26,8 @@ type PoolStakeSnapshot struct {
 //   - koios: the Koios REST API (default; see cardano.go)
 //   - db:    a cexplorer (db-sync) Postgres database (see db.go)
 //   - node:  a running cardano-node's N2C socket, tip-derived (see node.go)
+//   - f2lb:  the f2lb website's db-backed /api/v0 leaderlog endpoints plus
+//     its node-backed candidate-nonce endpoint (see f2lb.go)
 type DataSource interface {
 	// Name returns a short identifier used in error messages ("koios", "db",
 	// "node").
