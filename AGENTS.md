@@ -56,7 +56,7 @@ never a float. This matters for exact reproduction.
 | `main.go` | CLI flags, orchestration. `run()` (called by `main`, which maps errors to exit status 1 + stderr) drives everything through a `DataSource` built by `newDataSource` (`-data-source koios\|db\|node`). `checkSlotsInEpoch` builds one `LeaderEligibility` and, per slot, does `vrfInputForMode → signer.Prove → CheckVRFOutput` with a bounded worker pool; any slot-level error fails the whole run (first error wins) so a transient failure can never silently drop an assigned slot. Emits a JSON `leaderSummary` with `assignedSlots`, `Ideal`, `Performance`. |
 | `cardano.go` | `koiosDataSource` (default source): the Koios (v4) data access + nonce/VRF-hex helpers. **See the koios gotchas below.** |
 | `db.go` | `dbDataSource`: reads the inputs directly from a cexplorer (db-sync) Postgres DB over client-cert TLS (the verified SQL from PLAN.md §1). |
-| `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only). |
+| `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only; the Mark nonce is the Praos blend `blake2b_256(candidate ‖ lastEpochBlockNonce)`, not the raw `CandidateNonce`). |
 | `timing.go` | Pure slot↔epoch↔time math. Constants: `systemStartUnixEpoch=1506203091`, `EpochLength=432000`, `FirstShelleyEpoch=208`, `SlotInEpochForNextNonce=302400`. |
 | `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). |
 | `main_test.go` | Unit tests: `parseRat`, `parseMode`, `vrfSeedFromCborHex`, the mode-aware VRF input, a parity test asserting the `Prove`+`CheckVRFOutput` pipeline agrees with `IsSlotLeaderFromComponentsWithMode`, and fail-fast tests for the slot sweep (injected `Prove` failure, pre-Shelley epoch rejection, clamped negative `-parallel-factor`). |
@@ -204,6 +204,17 @@ delete if you want a leaner clone.
   `(pool, nonce, f, epoch)` against a recorded `cncli` result (currently we only
   assert internal consistency with `IsSlotLeaderFromComponentsWithMode` and
   cross-source parity).
+- **Node-source `-next` nonce fixed** (2026-11): `nodeSource` used to return the
+  raw chain-dep-state `CandidateNonce` as eta0 for E+1 — that is only the
+  pre-blend input. The correct value is the Praos epoch-nonce blend
+  `blake2b_256(candidateNonce ‖ lastEpochBlockNonce)` (the formula f2lb's
+  `nonce.next` endpoint, cncli's `generate_epoch_nonce` and dingo's ledger
+  all use; `lastEpochBlockNonce` is the prevHash carried at the last boundary,
+  with a deliberate one-block lag — see dingo `epoch_lab_nonce.go`). Found
+  when the fixed f2lb endpoint (`2834cc21…`) disagreed with
+  `-data-source node` (`67facbc…`) in the same epoch; the golden values from
+  that day live in `node_test.go`. Neutral `lastEpochBlockNonce` (and TPraos,
+  which carries none) is the blend's identity: the candidate stands alone.
 - Decide whether the koios host should be a CLI flag (`-koios-url`) instead of /
   in addition to the `KOIOS_API_URL` env var.
 - The db source's `-next` needs the epoch boundary (no early candidate nonce);

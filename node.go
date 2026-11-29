@@ -45,7 +45,9 @@ type nodeSnapshot struct {
 	// Nonces are the chain-dep-state nonces:
 	//   Set  = EpochNonce          (eta0 for E)
 	//   Go   = PreviousEpochNonce  (eta0 for E-1)
-	//   Mark = CandidateNonce      (candidate eta0 for E+1)
+	//   Mark = eta0 for E+1: the Praos epoch-nonce blend
+	//         blake2b_256(CandidateNonce || LastEpochBlockNonce), the same
+	//         formula the f2lb nonce.next endpoint, cncli and dingo use
 	NonceSet  string // hex
 	NonceGo   string // hex
 	NonceMark string // hex
@@ -126,7 +128,7 @@ func (n *nodeSource) fetchSnapshot(ctx context.Context) (*nodeSnapshot, error) {
 	}
 	snap.NonceSet = nonceHexOrNil(cds.EpochNonce)
 	snap.NonceGo = nonceHexOrNil(cds.PreviousEpochNonce)
-	snap.NonceMark = nonceHexValue(&cds.CandidateNonce)
+	snap.NonceMark = nextEpochNonceHex(cds)
 
 	pd, err := n.lsq.GetPoolDistr2(nil)
 	if err != nil {
@@ -200,8 +202,10 @@ func (n *nodeSource) GetStakeSnapshots(ctx context.Context, poolIDBech32 string)
 	}, nil
 }
 
-// GetCandidateNonce returns the chain-dep-state candidate nonce ("" when it is
-// still neutral, i.e. not yet computable for the upcoming epoch).
+// GetCandidateNonce returns the eta0 for the upcoming epoch: the Praos blend
+// of the chain-dep-state candidate and last-epoch-block nonces ("" when the
+// candidate is still neutral, i.e. not yet computable for the upcoming
+// epoch).
 func (n *nodeSource) GetCandidateNonce(ctx context.Context) (string, error) {
 	snap, err := n.snapshot(ctx)
 	if err != nil {
@@ -231,6 +235,41 @@ func nonceHexOrNil(n *lcommon.Nonce) string {
 		return ""
 	}
 	return nonceHexValue(n)
+}
+
+// nextEpochNonceHex computes the eta0 for the upcoming epoch from the
+// chain-dep-state, applying the Ouroboros Praos epoch-nonce rule — the same
+// formula the f2lb nonce.next endpoint, cncli's generate_epoch_nonce and
+// dingo's ledger use:
+//
+//	eta0(E+1) = blake2b_256(candidateNonce(E) || lastEpochBlockNonce(E))
+//
+// The candidate nonce is the evolving nonce frozen at the randomness
+// stabilisation window; the lastEpochBlockNonce is the prevHash carried at
+// the last epoch boundary (a deliberate one-block lag — dingo's
+// epoch_lab_nonce.go documents the eta_1349 wedge from getting this wrong).
+// The Haskell Nonce semigroup makes NeutralNonce the identity of the blend
+// (Nonce(a) ⭒ NeutralNonce = Nonce(a)), and TPraos chain-dep-states carry no
+// lastEpochBlockNonce at all (their rule is candidate ⊕ extraEntropy,
+// neutral on mainnet): either way the candidate nonce stands alone.
+//
+// It returns "" when the candidate nonce is still neutral (the upcoming
+// epoch's nonce is not computable at all).
+func nextEpochNonceHex(cds *localstatequery.DebugChainDepStateResult) string {
+	if cds == nil || cds.CandidateNonce.Type != lcommon.NonceTypeNonce {
+		return ""
+	}
+	lebn := cds.LastEpochBlockNonce
+	if lebn == nil || lebn.Type != lcommon.NonceTypeNonce {
+		// No last-epoch-block nonce to blend (TPraos state, or a neutral
+		// nonce at the chain's start): the candidate stands alone.
+		return hex.EncodeToString(cds.CandidateNonce.Value[:])
+	}
+	combined := make([]byte, 0, len(cds.CandidateNonce.Value)+len(lebn.Value))
+	combined = append(combined, cds.CandidateNonce.Value[:]...)
+	combined = append(combined, lebn.Value[:]...)
+	combinedHash := lcommon.Blake2b256Hash(combined)
+	return hex.EncodeToString(combinedHash[:])
 }
 
 // nonceHexValue renders a nonce, or "" when it is a neutral (unset) nonce — the
