@@ -49,8 +49,13 @@ type dbConfig struct {
 const dbQueryTimeout = 15 * time.Second
 
 // NewDBDataSource connects to the cexplorer database and pings it, so a bad
-// DSN or missing/unreadable TLS material fails fast with a clear error.
+// DSN or missing/unreadable TLS material fails fast with a clear error. The
+// DSN has no built-in default: it comes from --db-dsn, env DB_DSN or the
+// db.dsn config-file key (see config.go).
 func NewDBDataSource(ctx context.Context, cfg *dbConfig) (DataSource, error) {
+	if strings.TrimSpace(cfg.DSN) == "" {
+		return nil, fmt.Errorf("no --db-dsn configured: pass --db-dsn, set DB_DSN, or add db.dsn to the config file")
+	}
 	if err := checkDBCerts(cfg); err != nil {
 		return nil, err
 	}

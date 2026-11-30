@@ -74,10 +74,13 @@ func newKoiosFixture(t *testing.T) *koiosFixture {
 
 // TestKoiosDataSource exercises the koios DataSource against a local fixture:
 // the raw HTTP epoch reads (the "order" workaround path) and the typed client
-// reads (pool history / snapshots), all routed through KOIOS_API_URL.
+// reads (pool history / snapshots), all routed through the koiosURL global
+// (which loadConfig fills from env KOIOS_API_URL or the koios.url config key).
 func TestKoiosDataSource(t *testing.T) {
 	f := newKoiosFixture(t)
-	t.Setenv("KOIOS_API_URL", f.srv.URL+"/api/v1")
+	origURL := koiosURL
+	koiosURL = f.srv.URL + "/api/v1"
+	t.Cleanup(func() { koiosURL = origURL })
 
 	ctx := context.Background()
 	ds, err := NewKoiosDataSource(ctx)
@@ -150,11 +153,10 @@ func TestKoiosDataSource(t *testing.T) {
 	})
 }
 
-// TestKoiosOptionsFromEnv pins the KOIOS_API_URL → koios client option
+// TestKoiosOptions pins the koios base-URL override → koios client option
 // mapping (so the typed client and the raw HTTP path agree on the host).
-func TestKoiosOptionsFromEnv(t *testing.T) {
-	t.Setenv("KOIOS_API_URL", "https://api.koios.io/api/v1")
-	opts, err := koiosOptionsFromEnv()
+func TestKoiosOptions(t *testing.T) {
+	opts, err := koiosOptions("https://api.koios.io/api/v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +164,7 @@ func TestKoiosOptionsFromEnv(t *testing.T) {
 		t.Errorf("got %d options, want 3", len(opts))
 	}
 
-	t.Setenv("KOIOS_API_URL", "http://localhost:8050/api/v0")
-	opts, err = koiosOptionsFromEnv()
+	opts, err = koiosOptions("http://localhost:8050/api/v0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,15 +173,13 @@ func TestKoiosOptionsFromEnv(t *testing.T) {
 	}
 
 	for _, bad := range []string{"ftp://api.koios.io/api/v1", "https://api.koios.io/other/v1", "https:///api/v1"} {
-		t.Setenv("KOIOS_API_URL", bad)
-		if _, err := koiosOptionsFromEnv(); err == nil {
-			t.Errorf("koiosOptionsFromEnv(%q) should fail", bad)
+		if _, err := koiosOptions(bad); err == nil {
+			t.Errorf("koiosOptions(%q) should fail", bad)
 		}
 	}
 
-	t.Setenv("KOIOS_API_URL", "")
-	if opts, err := koiosOptionsFromEnv(); err != nil || opts != nil {
-		t.Errorf("unset KOIOS_API_URL should yield no options and no error, got %v, %v", opts, err)
+	if opts, err := koiosOptions(""); err != nil || opts != nil {
+		t.Errorf("empty koios url should yield no options and no error, got %v, %v", opts, err)
 	}
 }
 

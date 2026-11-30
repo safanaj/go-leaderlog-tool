@@ -22,7 +22,7 @@ func TestCheckDBCerts(t *testing.T) {
 	}
 
 	t.Run("all required", func(t *testing.T) {
-		err := checkDBCerts(&dbConfig{DSN: defaultDBDSN})
+		err := checkDBCerts(&dbConfig{DSN: "host=example.invalid port=5432"})
 		if err == nil || !strings.Contains(err.Error(), "-db-cert-file") ||
 			!strings.Contains(err.Error(), "-db-key-file") ||
 			!strings.Contains(err.Error(), "-db-ca-cert-file") {
@@ -55,11 +55,11 @@ func TestCheckDBCerts(t *testing.T) {
 func TestNewDataSourceValidation(t *testing.T) {
 	ctx := context.Background()
 
-	origDS, origSocket := dataSourceStr, nodeSocket
-	defer func() { dataSourceStr, nodeSocket = origDS, origSocket }()
+	origDS, origSocket, origDSN := dataSourceStr, nodeSocket, dbDSN
+	defer func() { dataSourceStr, nodeSocket, dbDSN = origDS, origSocket, origDSN }()
 
 	dataSourceStr = "bogus"
-	if _, err := newDataSource(ctx); err == nil || !strings.Contains(err.Error(), "unknown -data-source") {
+	if _, err := newDataSource(ctx); err == nil || !strings.Contains(err.Error(), "unknown --data-source") {
 		t.Errorf("want unknown-data-source error, got: %v", err)
 	}
 
@@ -75,6 +75,12 @@ func TestNewDataSourceValidation(t *testing.T) {
 	}
 
 	dataSourceStr = "db"
+	dbDSN = "" // no DSN configured anywhere: clear error, before cert checks
+	if _, err := newDataSource(ctx); err == nil || !strings.Contains(err.Error(), "--db-dsn") {
+		t.Errorf("want missing-dsn error, got: %v", err)
+	}
+
+	dbDSN = "host=example.invalid port=5432"
 	if _, err := newDataSource(ctx); err == nil || !strings.Contains(err.Error(), "-db-cert-file") {
 		t.Errorf("want cert-validation error, got: %v", err)
 	}

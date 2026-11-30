@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,25 +17,28 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// koiosDataSource is the default DataSource: the Koios REST API (v4 client).
+// koiosDataSource is a DataSource backed by the Koios REST API (v4 client).
 //
 // It exists to keep the consensus core free of data-access concerns: it feeds
 // checkSlotsInEpoch the epoch nonce and the (per-pool / total) active stake,
 // exactly as the free functions it replaced did.
 //
-// The KOIOS_API_URL environment variable overrides the host for *all* reads
-// (raw and typed), e.g. https://api.koios.io/api/v1.
+// The Koios host can be overridden for *all* reads (raw and typed) with the
+// KOIOS_API_URL environment variable or the koios.url config-file key (both
+// resolved into the koiosURL global by loadConfig), e.g.
+// https://api.koios.io/api/v1. An empty value means the client default host
+// (api.koios.rest).
 type koiosDataSource struct {
 	kc *koios.Client
 }
 
 var _ DataSource = (*koiosDataSource)(nil)
 
-// NewKoiosDataSource builds the koios client, applying the KOIOS_API_URL
-// override (if set) as client options so that the typed client and the raw
-// HTTP path below always agree on the host.
+// NewKoiosDataSource builds the koios client, applying the koiosURL override
+// (if set, from env KOIOS_API_URL or config koios.url) as client options so
+// that the typed client and the raw HTTP path below always agree on the host.
 func NewKoiosDataSource(ctx context.Context) (DataSource, error) {
-	opts, err := koiosOptionsFromEnv()
+	opts, err := koiosOptions(koiosURL)
 	if err != nil {
 		return nil, err
 	}
@@ -51,29 +53,30 @@ func (k *koiosDataSource) Name() string { return "koios" }
 
 func (k *koiosDataSource) Close() error { return nil }
 
-// koiosOptionsFromEnv turns KOIOS_API_URL (expected shape:
-// scheme://host[:port]/api/<version>) into koios client options.
-func koiosOptionsFromEnv() ([]koios.Option, error) {
-	raw := strings.TrimSpace(os.Getenv("KOIOS_API_URL"))
+// koiosOptions turns a Koios base-URL override (env KOIOS_API_URL or config
+// koios.url; expected shape scheme://host[:port]/api/<version>, "" = client
+// default) into koios client options.
+func koiosOptions(raw string) ([]koios.Option, error) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("parsing KOIOS_API_URL %q: %w", raw, err)
+		return nil, fmt.Errorf("parsing koios url %q: %w", raw, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("KOIOS_API_URL %q: unsupported scheme %q", raw, u.Scheme)
+		return nil, fmt.Errorf("koios url %q: unsupported scheme %q", raw, u.Scheme)
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, fmt.Errorf("KOIOS_API_URL %q: missing host", raw)
+		return nil, fmt.Errorf("koios url %q: missing host", raw)
 	}
 	var version string
 	if path := strings.Trim(u.Path, "/"); path != "" {
 		parts := strings.Split(path, "/")
 		if len(parts) != 2 || parts[0] != "api" {
-			return nil, fmt.Errorf("KOIOS_API_URL %q: path must be /api/<version>, got %q", raw, u.Path)
+			return nil, fmt.Errorf("koios url %q: path must be /api/<version>, got %q", raw, u.Path)
 		}
 		version = parts[1]
 	}
@@ -81,7 +84,7 @@ func koiosOptionsFromEnv() ([]koios.Option, error) {
 	if port := u.Port(); port != "" {
 		n, err := strconv.ParseUint(port, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("KOIOS_API_URL %q: invalid port %q", raw, port)
+			return nil, fmt.Errorf("koios url %q: invalid port %q", raw, port)
 		}
 		opts = append(opts, koios.Port(uint16(n)))
 	}

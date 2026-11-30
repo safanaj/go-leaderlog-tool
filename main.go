@@ -27,72 +27,67 @@ var (
 	fStr                                string
 
 	dataSourceStr                string
+	configFile                   string
 	dbDSN, dbCertFile, dbKeyFile string
 	dbCACertFile                 string
 	nodeSocket, nodeNetwork      string
-	f2lbURL                      string
+	f2lbURL, koiosURL            string
 
 	tzLoc *time.Location
 )
 
-// defaultDBDSN is the default Postgres DSN for -data-source db (a cexplorer
-// database reached with client-certificate TLS; see PLAN.md).
-const defaultDBDSN = "host=internal-db.example.invalid port=5432 dbname=cexplorer user=cardano sslmode=verify-ca"
+// registerFlags declares every flag on fs (the global flag set in main,
+// a fresh one in tests). The data-source access flags are resolved through
+// the config layer (flag > env > config file > default) by loadConfig; the
+// per-run flags and the key/pool identity are CLI-only.
+func registerFlags(fs *flag.FlagSet) {
+	fs.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex")
+	fs.StringVar(&poolIdBech32, "pool-id-bech32", "", "Pool id as bech32 (config: pool-id-bech32)")
+	fs.StringVar(&tz, "tz", "Local", "Time zone for the output (config: tz)")
+	fs.StringVar(&consensusModeStr, "consensus", "cpraos", "Consensus mode: cpraos, tpraos, praos (config: consensus)")
+	fs.StringVar(&fStr, "f", "1/20", "Active slot coefficient f as a rational (e.g. 1/20 or 0.05; config: f)")
+	fs.BoolVar(&onlyNonce, "only-nonce", false, "just get nonce")
+	fs.BoolVar(&all, "all", false, "compute for all epochs")
+	fs.BoolVar(&prev, "prev", false, "compute for previous epoch")
+	fs.BoolVar(&current, "current", true, "compute for current epoch")
+	fs.BoolVar(&next, "next", false, "compute for next epoch")
+	fs.IntVar(&parallelFactor, "parallel-factor", 30, "concurrency = NumCPU * this (config: parallel-factor)")
+	fs.IntVar(&epochNo, "epoch-no", 0, "compute for a past epoch")
 
+	fs.StringVar(&dataSourceStr, "data-source", "f2lb", "data source: f2lb, koios, db, or node (config: data-source)")
+	fs.StringVar(&configFile, "config", "", "YAML config file (default: ./llt.yaml or <user config dir>/llt/config.yaml, if present)")
+	fs.StringVar(&dbDSN, "db-dsn", "", "Postgres DSN (keyword format) for --data-source db; env DB_DSN; config db.dsn")
+	fs.StringVar(&dbCertFile, "db-cert-file", "", "client TLS certificate for --data-source db (sslcert); env DB_CERT_FILE; config db.cert-file")
+	fs.StringVar(&dbKeyFile, "db-key-file", "", "client TLS key for --data-source db (sslkey); env DB_KEY_FILE; config db.key-file")
+	fs.StringVar(&dbCACertFile, "db-ca-cert-file", "", "CA certificate for --data-source db (sslrootcert); env DB_CA_CERT_FILE; config db.ca-cert-file")
+	fs.StringVar(&nodeSocket, "node-socket", "", "cardano-node node-to-client socket for --data-source node; env NODE_SOCKET; config node.socket")
+	fs.StringVar(&nodeNetwork, "node-network", "mainnet", "network for --data-source node: mainnet, preprod, preview; env NODE_NETWORK; config node.network")
+	fs.StringVar(&f2lbURL, "f2lb-url", "https://f2lb.bardels.me/api/v0", "f2lb website API base URL for --data-source f2lb; env F2LB_API_URL; config f2lb.url")
+}
+
+// parseFlags declares the global flag set, parses the command line, then
+// resolves the configuration layer (flag > env > config file > default) in
+// loadConfig (config.go). A config problem is a startup error: the process
+// exits non-zero, like any other flag failure.
 func parseFlags() {
-	flag.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex")
-	flag.StringVar(&poolIdBech32, "pool-id-bech32", "", "Pool id as bech32")
-	flag.StringVar(&tz, "tz", "Local", "Time zone for the output")
-	flag.StringVar(&consensusModeStr, "consensus", "cpraos", "Consensus mode: cpraos, tpraos, praos")
-	flag.StringVar(&fStr, "f", "1/20", "Active slot coefficient f as a rational (e.g. 1/20 or 0.05)")
-	flag.BoolVar(&onlyNonce, "only-nonce", false, "just get nonce")
-	flag.BoolVar(&all, "all", false, "compute for all epochs")
-	flag.BoolVar(&prev, "prev", false, "compute for previous epoch")
-	flag.BoolVar(&current, "current", true, "compute for current epoch")
-	flag.BoolVar(&next, "next", false, "compute for next epoch")
-	flag.IntVar(&parallelFactor, "parallel-factor", 30, "concurrency = NumCPU * this")
-	flag.IntVar(&epochNo, "epoch-no", 0, "compute for epoch (a past one)")
-
-	flag.StringVar(&dataSourceStr, "data-source", "koios", "data source: koios, db, node, or f2lb")
-	flag.StringVar(&dbDSN, "db-dsn", defaultDBDSN, "Postgres DSN (keyword format) for -data-source db")
-	flag.StringVar(&dbCertFile, "db-cert-file", "", "client TLS certificate for -data-source db (sslcert); env DB_CERT_FILE")
-	flag.StringVar(&dbKeyFile, "db-key-file", "", "client TLS key for -data-source db (sslkey); env DB_KEY_FILE")
-	flag.StringVar(&dbCACertFile, "db-ca-cert-file", "", "CA certificate for -data-source db (sslrootcert); env DB_CA_CERT_FILE")
-	flag.StringVar(&nodeSocket, "node-socket", "", "cardano-node node-to-client socket for -data-source node; env NODE_SOCKET")
-	flag.StringVar(&nodeNetwork, "node-network", "mainnet", "network for -data-source node: mainnet, preprod, preview")
-	flag.StringVar(&f2lbURL, "f2lb-url", "https://f2lb.bardels.me/api/v0", "f2lb website API base URL for -data-source f2lb; env F2LB_API_URL")
-
+	registerFlags(flag.CommandLine)
 	flag.Parse()
-
-	// env-var overrides for the data-source flags (flag > env > default)
-	dbDSN = firstNonEmpty(dbDSN, os.Getenv("DB_DSN"))
-	dbCertFile = firstNonEmpty(dbCertFile, os.Getenv("DB_CERT_FILE"))
-	dbKeyFile = firstNonEmpty(dbKeyFile, os.Getenv("DB_KEY_FILE"))
-	dbCACertFile = firstNonEmpty(dbCACertFile, os.Getenv("DB_CA_CERT_FILE"))
-	nodeSocket = firstNonEmpty(nodeSocket, os.Getenv("NODE_SOCKET"))
-	nodeNetwork = firstNonEmpty(nodeNetwork, os.Getenv("NODE_NETWORK"))
-	f2lbURL = firstNonEmpty(f2lbURL, os.Getenv("F2LB_API_URL"))
-
+	if err := loadConfig(flag.CommandLine); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	if (next || prev) && !all {
 		current = false
 	}
 }
 
-// firstNonEmpty returns the first non-empty value (flag > env).
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
-// newDataSource builds the DataSource selected by -data-source (default:
-// koios).
+// newDataSource builds the DataSource selected by --data-source (default:
+// f2lb).
 func newDataSource(ctx context.Context) (DataSource, error) {
 	switch strings.ToLower(strings.TrimSpace(dataSourceStr)) {
-	case "", "koios":
+	case "", "f2lb":
+		return NewF2lbDataSource(ctx, f2lbURL)
+	case "koios":
 		return NewKoiosDataSource(ctx)
 	case "db", "postgres":
 		return NewDBDataSource(ctx, &dbConfig{
@@ -110,10 +105,8 @@ func newDataSource(ctx context.Context) (DataSource, error) {
 			return nil, fmt.Errorf("-node-socket is required for -data-source node")
 		}
 		return NewNodeDataSource(ctx, nodeSocket, network)
-	case "f2lb":
-		return NewF2lbDataSource(ctx, f2lbURL)
 	default:
-		return nil, fmt.Errorf("unknown -data-source %q (want koios, db, node, or f2lb)", dataSourceStr)
+		return nil, fmt.Errorf("unknown --data-source %q (want f2lb, koios, db, or node)", dataSourceStr)
 	}
 }
 

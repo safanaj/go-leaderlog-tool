@@ -7,7 +7,8 @@
 #   2. vet     : go vet must pass
 #   3. test    : go test ./... must pass (the E34/consensus parity tests)
 #   4. build   : produces the ./llt executable
-#   5. smoke   : (opt-in) live Koios checks; skipped unless SMOKE_EPOCH is set
+#   5. smoke   : (opt-in) live checks; the default data source is f2lb —
+#                the Koios smoke steps below pass --data-source koios explicitly
 #
 # Optional env vars:
 #   KOIOS_API_URL     Koios REST base, e.g. https://api.koios.io/api/v1
@@ -66,7 +67,7 @@ fi
 # --- 5. optional live smoke tests -----------------------------------------
 if [ -n "${SMOKE_EPOCH:-}" ]; then
   step "smoke: nonce for epoch ${SMOKE_EPOCH}"
-  nonce=$(./llt --epoch-no "${SMOKE_EPOCH}" --only-nonce 2>/dev/null || true)
+  nonce=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --only-nonce 2>/dev/null || true)
   if printf '%s' "${nonce}" | grep -Eq '^[0-9a-f]{64}$'; then
     pass "smoke: nonce = ${nonce}"
   else
@@ -76,7 +77,7 @@ if [ -n "${SMOKE_EPOCH:-}" ]; then
 
   if [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
     step "smoke: full slot check epoch ${SMOKE_EPOCH} pool ${SMOKE_POOL}"
-    if out=$(./llt --epoch-no "${SMOKE_EPOCH}" \
+    if out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" \
         --vrf-skey-cborhex "${SMOKE_VRF_SEED}" \
         --pool-id-bech32 "${SMOKE_POOL}" 2>&1); then
       # a JSON summary must contain the AssignedSlots array (the struct has
@@ -121,7 +122,7 @@ if [ -n "${SMOKE_DB:-}" ]; then
 
     if [ -n "${SMOKE_EPOCH:-}" ] && [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
       step "smoke: koios vs db parity (epoch ${SMOKE_EPOCH})"
-      koios_out=$(./llt --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+      koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
       db_out=$(./llt "${db_flags[@]}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
       if [ "${koios_out}" = "${db_out}" ]; then
         pass "smoke: koios and db summaries are identical"
@@ -164,7 +165,7 @@ if [ -n "${SMOKE_F2LB:-}" ]; then
 
   if [ -n "${SMOKE_EPOCH:-}" ] && [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
     step "smoke: koios vs f2lb parity (epoch ${SMOKE_EPOCH})"
-    koios_out=$(./llt --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+    koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
     f2lb_out=$(./llt --data-source f2lb --f2lb-url "${f2lb_url}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
     if [ "${koios_out}" = "${f2lb_out}" ]; then
       pass "smoke: koios and f2lb summaries are identical"
