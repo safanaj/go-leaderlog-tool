@@ -20,11 +20,13 @@ import (
 )
 
 var (
-	vrfSKeyCborHex, poolIdBech32, tz    string
-	onlyNonce, all, prev, current, next bool
-	parallelFactor, epochNo             int
-	consensusModeStr                    string
-	fStr                                string
+	vrfSKeyCborHex, poolIdBech32, tz     string
+	vrfSkeyGpgFile, vrfSkeyGpgKeySpec    string
+	vrfSkeyGpgKeyring, vrfSkeyGpgCommand string
+	onlyNonce, all, prev, current, next  bool
+	parallelFactor, epochNo              int
+	consensusModeStr                     string
+	fStr                                 string
 
 	dataSourceStr                string
 	configFile                   string
@@ -41,7 +43,11 @@ var (
 // the config layer (flag > env > config file > default) by loadConfig; the
 // per-run flags and the key/pool identity are CLI-only.
 func registerFlags(fs *flag.FlagSet) {
-	fs.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex")
+	fs.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex (or use --vrf-skey-gpg-file)")
+	fs.StringVar(&vrfSkeyGpgFile, "vrf-skey-gpg-file", "", "GPG-encrypted VRF skey file (config: vrf-skey.file); alternative to --vrf-skey-cborhex")
+	fs.StringVar(&vrfSkeyGpgKeySpec, "vrf-skey-gpg-key", "", "private key to use: key id, fingerprint or identity substring (config: vrf-skey.key)")
+	fs.StringVar(&vrfSkeyGpgKeyring, "vrf-skey-gpg-keyring", "", "GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.keyring)")
+	fs.StringVar(&vrfSkeyGpgCommand, "vrf-skey-gpg-command", "", "command that decrypts --vrf-skey-gpg-file when the keyring is 'command': the encrypted file is passed as the last argument, the plaintext must go to stdout (config: vrf-skey.command; default: 'gpg --batch --quiet --decrypt')")
 	fs.StringVar(&poolIdBech32, "pool-id-bech32", "", "Pool id as bech32 (config: pool-id-bech32)")
 	fs.StringVar(&tz, "tz", "Local", "Time zone for the output (config: tz)")
 	fs.StringVar(&consensusModeStr, "consensus", "cpraos", "Consensus mode: cpraos, tpraos, praos (config: consensus)")
@@ -336,6 +342,23 @@ func consensusModeName(mode consensus.ConsensusMode) string {
 
 // main runs the tool and maps any error to a non-zero exit status, so that
 // scripts can tell success from failure. Error output goes to stderr.
+// vrfSkeyHex resolves the VRF signing-key material: the plaintext CBOR hex
+// from --vrf-skey-cborhex, or the GPG-encrypted file
+// (--vrf-skey-gpg-file / config vrf-skey.file), decrypted in-process with the
+// ProtonMail/go-crypto library. Exactly one of the two.
+func vrfSkeyHex() (string, error) {
+	if vrfSKeyCborHex != "" {
+		if vrfSkeyGpgFile != "" {
+			return "", fmt.Errorf("both --vrf-skey-cborhex and --vrf-skey-gpg-file are set: provide exactly one")
+		}
+		return vrfSKeyCborHex, nil
+	}
+	if vrfSkeyGpgFile == "" {
+		return "", fmt.Errorf("no VRF skey given: pass --vrf-skey-cborhex, or point --vrf-skey-gpg-file / config vrf-skey.file at a GPG-encrypted skey")
+	}
+	return vrfSkeyFromGpgFile(vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring, gpgPassphrasePrompt)
+}
+
 func main() {
 	parseFlags()
 	if err := run(); err != nil {
@@ -359,6 +382,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Fail fast on conflicting key inputs, before any network or passphrase
+	// prompt: vrfSkeyHex re-checks this when the key is actually needed.
+	if vrfSKeyCborHex != "" && vrfSkeyGpgFile != "" {
+		return fmt.Errorf("both --vrf-skey-cborhex and --vrf-skey-gpg-file are set: provide exactly one")
+	}
 
 	ctx, ctxCancel := context.WithCancel(context.Background())
 	defer ctxCancel()
@@ -369,9 +397,14 @@ func run() error {
 	defer ds.Close()
 
 	// A VRF signer is only needed when we actually evaluate slots, so we build
-	// it lazily (only-nonce mode has no key).
+	// it lazily (only-nonce mode has no key). The key material comes from
+	// either --vrf-skey-cborhex or the GPG-encrypted file (config vrf-skey).
 	newSigner := func() (consensus.VRFSigner, error) {
-		seed, err := vrfSeedFromCborHex(vrfSKeyCborHex)
+		cborHex, err := vrfSkeyHex()
+		if err != nil {
+			return nil, err
+		}
+		seed, err := vrfSeedFromCborHex(cborHex)
 		if err != nil {
 			return nil, err
 		}

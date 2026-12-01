@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // vrfSeedFromCborHex extracts the 32-byte VRF secret seed from the CBOR
@@ -48,4 +51,26 @@ func vrfSeedFromCborHex(cborHex string) ([]byte, error) {
 	return nil, fmt.Errorf(
 		"unrecognized vrf skey cbor shape (len %d, want bare 32-byte seed, 0x5820 bytestring, 0x5840 extended-key bytestring, or 0x839820 tuple)",
 		len(raw))
+}
+
+// cborHexFromSkeyBytes extracts the VRF skey CBOR hex from the contents of
+// an skey file: the standard cardano-cli JSON ("{"type":...,\"cborHex\":\"…\"}"),
+// or — as a convenience — the raw CBOR hex itself. Downstream
+// vrfSeedFromCborHex validates the shape.
+func cborHexFromSkeyBytes(data []byte) (string, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return "", fmt.Errorf("the skey file is empty")
+	}
+	var skey struct {
+		CborHex string `json:"cborHex"`
+	}
+	if err := json.Unmarshal(trimmed, &skey); err == nil {
+		if skey.CborHex == "" {
+			return "", fmt.Errorf("the skey JSON has no cborHex field")
+		}
+		return skey.CborHex, nil
+	}
+	// Not JSON: accept a raw hex payload.
+	return strings.TrimSpace(string(trimmed)), nil
 }

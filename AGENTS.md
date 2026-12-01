@@ -53,16 +53,30 @@ never a float. This matters for exact reproduction.
 | File | Responsibility |
 |------|----------------|
 | `datasource.go` | The `DataSource` interface (`GetEpochInfo`/`GetPoolStakeForEpoch`/`GetStakeSnapshots`/`GetCandidateNonce`/`Name`/`Close`) + the `EpochInfo`/`PoolStakeSnapshot` types. All data access goes through it. |
-| `main.go` | CLI flags, orchestration. `registerFlags` declares the flags, `parseFlags` parses them and resolves the config layer via `loadConfig` (`config.go`); `run()` (called by `main`, which maps errors to exit status 1 + stderr) drives everything through a `DataSource` built by `newDataSource` (`--data-source f2lb\|koios\|db\|node`, default `f2lb`). `checkSlotsInEpoch` builds one `LeaderEligibility` and, per slot, does `vrfInputForMode → signer.Prove → CheckVRFOutput` with a bounded worker pool; any slot-level error fails the whole run (first error wins) so a transient failure can never silently drop an assigned slot. Emits a JSON `leaderSummary` with `assignedSlots`, `Ideal`, `Performance`. |
-| `config.go` | The YAML config layer (viper): `configBindings` maps each configurable flag onto a config key + env var (precedence flag > env > config file > built-in default), `loadConfig` resolves them into the globals, `configFilePath` does discovery (`--config`, `./llt.yaml\|.yml`, `<user config dir>/llt/config.yaml\|.yml`). The pool id is configurable (operators always query their own); the VRF skey and the epoch-selection flags are deliberately **not** — secrets and per-run choices stay on the CLI. |
+| `main.go` | CLI flags, orchestration. `registerFlags` declares the flags, `parseFlags` parses them and resolves the config layer via `loadConfig` (`config.go`); `run()` (called by `main`, which maps errors to exit status 1 + stderr) drives everything through a `DataSource` built by `newDataSource` (`--data-source f2lb\|koios\|db\|node`, default `f2lb`). `checkSlotsInEpoch` builds one `LeaderEligibility` and, per slot, does `vrfInputForMode → signer.Prove → CheckVRFOutput` with a bounded worker pool; any slot-level error fails the whole run (first error wins) so a transient failure can never silently drop an assigned slot. Emits a JSON `leaderSummary` with `assignedSlots`, `Ideal`, `Performance`. The VRF signer is built lazily via `vrfSkeyHex`: `--vrf-skey-cborhex` or the GPG-encrypted file (see `gpg.go`); conflicting key inputs fail fast before any network work. |
+| `config.go` | The YAML config layer (viper): `configBindings` maps each configurable flag onto a config key + env var (precedence flag > env > config file > built-in default), `loadConfig` resolves them into the globals, `configFilePath` does discovery (`--config`, `./llt.yaml\|.yml`, `<user config dir>/llt/config.yaml\|.yml`). The pool id and the `vrf-skey.{file,key,keyring,command}` references to the *encrypted* skey are configurable (operators always query their own pool; the encrypted file is safe to reference); the plaintext VRF skey, the GPG passphrase and the epoch-selection flags are deliberately **not** — plaintext secrets and per-run choices stay on the CLI/env/terminal. |
+| `gpg.go` | GPG-encrypted VRF skey: `vrfSkeyFromGpgFile` decrypts the file **in-process** with `ProtonMail/go-crypto` — no `gpg` binary, no os/exec (deliberate). Secret keyring binary or armored (default `~/.gnupg/secring.gpg`; GnuPG ≥ 2.1 users need a one-time `gpg --export-secret-keys` — or use the `agent` sentinel, which decrypts via the agent's PKDECRYPT without touching `ReadMessage`: see `gpgagentkeyring.go`/`gpgagentpkd.go`), key selection by id/fingerprint-prefix/identity substring (`gpgFilterEntities`), passphrase resolution env `LLT_GPG_PASSPHRASE` → gpg-agent (see `gpgagent.go`) → `/dev/tty` no-echo prompt. Mind the fork's `PromptFunction` contract: the prompt itself unlocks the candidate keys and MUST error when nothing unlocks, else `ReadMessage` loops. |
+| `gpgagent.go` | Minimal **gpg-agent (Assuan) client, pure Go over the Unix socket** — no gpg binary, no os/exec, no agent spawning. `gpgAgentSocketCandidates`: `$GPG_AGENT_INFO` ("socket:pid:version") → `$GNUPGHOME`/`~/.gnupg` `S.gpg-agent` → `$XDG_RUNTIME_DIR/gnupg[/d.*/]S.gpg-agent` (GnuPG ≥ 2.1 relocates the socket and leaves NO copy in the homedir). When an agent answers it is THE passphrase source: `GET_PASSPHRASE --data --no-ask` probes its cache, a miss is asked via the agent's pinentry (`OPTION ttyname/ttytype/display` are passed so pinentry can reach the user), the agent caches the answer under `llt-vrf-skey:<keyid>`; a stale entry is `CLEAR_PASSPHRASE`d and re-asked once; cancel aborts (no tty double-prompt). For the agent-as-keyring path it also speaks `KEYINFO --list` (keygrips, type D only), `READKEY` (public sexp, no passphrase), `SETKEY` and the `PKDECRYPT` round (`cmdLoop` handles INQUIRE — the client answers `INQUIRE CIPHERTEXT` with `writeInquireData`, percent-escaped D lines chunked at 512 bytes, `cmdWithStatus` collects S lines, `assuanEscape` encodes command arguments, `pkdecrypt` collects the `S PADDING` status). Assuan specifics, all verified against a live throwaway gpg-agent 2.4.7 + scripted pinentry: GET_PASSPHRASE needs **four args** (the 1-arg form 400s with "IPC parameter error"), `--data` returns percent-escaped `D` lines (space and '+' literal, '%' as %25) while the default mode hex-encodes on the OK line, cache ids are **limited to 50 chars**, there is no PUT_PASSPHRASE (the ask populates the cache itself), and display args pass through undecoded (keep them single words). |
+| `gpgagentkeyring.go` | **The gpg-agent as the secret keyring** (`--vrf-skey-gpg-keyring agent`, config `vrf-skey.keyring: agent`): the public-keyring half of the flow. The agent's sexps carry no creation time/key ids (a v4 fingerprint depends on ctime — gpg itself merges the agent's secrets into its *public* keyring), so llt reads `pubring.kbx`/`pubring.gpg` for the public keys — **with its own packet walk, NOT `openpgp.ReadKeyRing`**: that parser silently skips every key it cannot fully parse (unsupported primary version, unreadable signature, …) and a mixed keyring therefore parses to a subset with no diagnostic (that was the "no key matching" failure class); the walk (`gpgParseKeyBlocks`, `NextWithUnsupported` so skipped packets are surfaced) splits blocks at primary packets, records per block why a strict parser would reject it, and **salvages subkeys of unreadable-primary blocks** (a v3 primary still decrypts through its v4 subkey). **GnuPG ≥ 2.5 keyboxd homes** (keys in `public-keys-v1.db`, stub `pubring.kbx`): a one-time `gpg --export > ~/.gnupg/pubring.gpg` (public material only) is the supported bridge — the loader falls back to it when the keybox holds no OpenPGP blocks and the error tells the user exactly that. `gpgAgentResolveCandidates` matches the message's ESK key ids (`gpgEskKeyIds`, the raw walk in `gpgagentpkd.go`) plus `--vrf-skey-gpg-key` against the keyring and returns the candidates; the grip is found by `READKEY` public-point match in the caller. Failures self-diagnose: a keySpec that filters out the message's actual recipient, an ESK id no keyring key carries (both name the ids and the keyring contents), and a hidden recipient (`--throw-keyids`, ESK key id 0) is refused cleanly — the decrypt picks the key by ESK id, so trial decryption is impossible (same on the secring path). |
+| `gpgcmd.go` | **The command keyring** (`--vrf-skey-gpg-keyring command`, config `vrf-skey.keyring: command`) — the ONE deliberate, opt-in os/exec in llt: `gpgCommandDecrypt` runs the configured command (`vrf-skey.command` / `--vrf-skey-gpg-command`, default `gpg --batch --quiet --decrypt`) with the encrypted file as its LAST argument, stdout must be the plaintext, stderr is surfaced in errors (gpg self-diagnoses there; a "cancel" in stderr maps to the same "the pinentry was canceled" shape as the agent path). No shell: the command is split with `strings.Fields` (document: no quoting; wrappers belong in a script). `resolveGpgKeyring` implements the four keyring modes: `agent`, `command`, a secring path, and unset = **auto agent → command → secring** (agent probed via `gpgAgentConnect`+Close, command via `exec.LookPath`; auto prints a one-line "gpg keyring: ..." note on stderr, mirroring "using config file"). keySpec is ignored (with a warning) in command mode — gpg picks its own key. |
+| `gpgagentpkd.go` | **The PKDECRYPT message half of the agent-as-keyring path** — the agent performs the private-key operation itself (the `gpg -d` flow), the key never leaves the agent, and the unprotect lands in the agent's RAM cache (the pinentry fires at most once per agent lifetime). `gpgAgentDecryptMessage` resolves the candidates (`gpgagentkeyring.go`), walks the grips, and for each ESK↔candidate match runs one `PKDECRYPT` round: `gpgEncValSexp` builds g10's enc-val sexps (`(enc-val (rsa (a <m>)))`, `(enc-val (ecdh (s <m>)(e <point>)))`), then the g10 post-processing: `gpgRsaDecodeDEK` strips PKCS#1 v1.5 type-2 padding (the agent returns the RAW operation, leading zero MPI-stripped, left-padded back; `S PADDING 0` = a card already stripped it) and validates `[algo][key][sum16]`; `gpgEcdhDecodeDEK` extracts the shared x from the agent's point (`04‖X‖Y` NIST / `40‖X` legacy cv25519), derives the RFC 6637 KEK (`gpgEcdhKEK`, param = oid‖0x12‖kdf‖"Anonymous Sender    "‖fpr) and `aesKeyUnwrap`s the wrapped key (the three retry variants for the historical zero-stripping bugs, like go-crypto's ecdh.Decrypt). `gpgDecryptPayload` decrypts with go-crypto's own packet API (`SymmetricallyEncrypted`/`AEADEncrypted.Decrypt`, read to EOF + Close for the MDC/final tag), walks the decrypted packets for the literal data, and `gpgVerifyMessageSignatures` verifies embedded signatures against the public keyring (`PrepareVerify` + `NewCanonicalTextHash`, issuer by subpacket or one-pass key ids; an unknown signer warns, a failed check errors). `gpgAgentMessagePackets`/`gpgWalkPackets`/`readPacketHeader`/`parseEskBody` parse the raw message: the ESK ciphertext MPIs are unexported in go-crypto, and the encrypted-data packet offset feeds the payload reader. |
+| `gpgkw.go` | RFC 3394 AES Key Wrap (`aesKeyWrap`/`aesKeyUnwrap`, stdlib only) — the unwrap an ECDH session key uses (`gpgagentpkd.go`, matching what g10 does after the agent returns the shared point; `aesKeyWrap` is tests-only). Pinned against the RFC §4.1 test vector; the unwrap applies the t-XOR to A **before** each AES decrypt (the inverse of the wrap order). |
+| `gpgsexp.go` | Parser for GnuPG canonical S-expressions (`parseCanonicalSexp`) — the format `READKEY` returns and the `(enc-val ...)`/`(value ...)` sexps `PKDECRYPT` exchanges: length-governed atoms (`11:private-key` = atom "private-key"), `#hex#` and quoted forms accepted, trailing zero padding (make_canon_sexp_pad to a 64-bit multiple) ignored. `sexpNode` with `list`/`atom`/`findList`/`value` accessors. |
+| `kbx.go` | Pure parser for the GnuPG keybox (`pubring.kbx`) — the *public* keyring of GnuPG ≥ 2.1, a blob format: `kbxKeyBlocks` extracts the embedded OpenPGP transferable public keys (the framing pinned from GnuPG 2.4.7 `kbx/` sources: blob lengths big-endian, type 2 = OpenPGP blob, key-block offset/length at blob+8/+12, trailing SHA-1 tolerated but not verified — GnuPG's own read path never checks it). Feeds `gpgagentkeyring.go`'s public-entity load. |
 | `cardano.go` | `koiosDataSource`: the Koios (v4) data access + nonce/VRF-hex helpers. **See the koios gotchas below.** |
 | `db.go` | `dbDataSource`: reads the inputs directly from a cexplorer (db-sync) Postgres DB over client-cert TLS (the verified SQL from PLAN.md §1). |
 | `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only; the Mark nonce is the Praos blend `blake2b_256(candidate ‖ lastEpochBlockNonce)`, not the raw `CandidateNonce`). |
 | `f2lb.go` | `f2lbDataSource`: the f2lb website's db-backed `/api/v0` leaderlog endpoints + its node-backed `nonce.next` (see the data-source table). |
 | `timing.go` | Pure slot↔epoch↔time math. Constants: `systemStartUnixEpoch=1506203091`, `EpochLength=432000`, `FirstShelleyEpoch=208`, `SlotInEpochForNextNonce=302400`. |
-| `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). |
+| `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). Plus `cborHexFromSkeyBytes`: the decrypted-skey payload parser (cardano-cli JSON `cborHex` field or a raw CBOR-hex file). |
 | `main_test.go` | Unit tests: `parseRat`, `parseMode`, `vrfSeedFromCborHex`, the mode-aware VRF input, a parity test asserting the `Prove`+`CheckVRFOutput` pipeline agrees with `IsSlotLeaderFromComponentsWithMode`, and fail-fast tests for the slot sweep (injected `Prove` failure, pre-Shelley epoch rejection, clamped negative `-parallel-factor`). |
 | `config_test.go` | Unit tests for the config layer: every key resolved from a YAML file, the flag > env > config > default precedence, per-run flags not configurable, `--config`/discovery errors and search order. |
+| `gpgcmd_test.go` | Hermetic command-keyring tests: a fake decrypt command (a /bin/sh script — `cat "$1"`, a fixed-payload emitter, failure/cancel/silent scripts) covers the exec contract (argv = command + file as last argument, stdout = plaintext, stderr in errors, cancel mapping, the keySpec warning); `TestResolveGpgKeyring`/`TestVrfSkeyFromGpgFileAuto` pin the four modes and the auto chain end-to-end (agent observable via the fake agent's command log, command via a fixed payload, secring via GNUPGHOME) — the default command is pointed at a nonexistent path for the fallback cases since the test machine usually has gpg in PATH. |
+| `gpg_test.go` | Hermetic GPG tests: all fixtures (keyrings, encrypted+signed messages) are generated in-process with the library itself — no `gpg` binary, no `GNUPGHOME`, no host keyring. Happy paths (binary/armored message & keyring, signed, JSON & raw-hex payload, unprotected key), key-spec selection (email, 0x+id, subkey id, fingerprint & prefix, case), failure modes (wrong passphrase, missing/unparseable keyring, plaintext-file refusal, missing cborHex). `TestGpgPassphraseResolution` pins the env→agent→tty order against the fake agent. `TestGpgFixtureGenerator` (opt-in via `LLT_GPG_FIXTURE_DIR`, passphrase via `LLT_GPG_FIXTURE_PASSPHRASE`) writes a fixture for manual end-to-end runs; interop with the real `gpg` binary was verified manually with throwaway keys in an isolated `GNUPGHOME` (output byte-identical to the `--vrf-skey-cborhex` path). |
+| `gpgagent_test.go` | Hermetic gpg-agent tests: `startFakeGpgAgent` is a Go server speaking Assuan on a Unix socket (greeting, per-command responses, command log for assertions) — a real agent on the test machine is never touched (`useFakeAgent` overrides the socket resolver). Pins the socket-candidate order (GPG_AGENT_INFO parsing, dedup), D-line percent-decoding, the GET_PASSPHRASE shape, dead-socket skipping, garbage-greeting rejection, INQUIRE refusal (no hang), and cache miss/hit/stale/cancel behaviors. |
+| `gpgagentkeyring_test.go` | Hermetic agent-as-keyring tests: the fake agent drives the **real PKDECRYPT protocol** (`S INQUIRE_MAXLEN`, `INQUIRE CIPHERTEXT`, the client's D lines/END, `D (value ...)`) and *performs the private-key operation itself* with the test key (raw RSA `m^d mod n`, P-256 `ScalarMult`; `fakeAgentPkdecryptValue`), so the full wire shape is exercised; the public keyring is a synthetic `pubring.kbx` (kbx_test.go builders) and the message comes from gpg_test.go's helpers — the ECDH shape (ECDSA primary + ECDH subkey) is the realistic one. Happy paths (ECDH, RSA, signed message — signature verified against the keyring —, armored, chunked INQUIRE answer, keySpec by identity and key id), failures (no agent, no pubring, decoy grip, empty KEYINFO, cancel, wrong-key answer), the ESK peek, the RSA DEK post-processing unit (`gpgRsaDecodeDEK`), `assuanEscape`. |
+| `gpgkw_test.go` / `gpgsexp_test.go` | RFC 3394 §4.1 vector + roundtrips/tampering; sexp vectors incl. raw-length atoms, hex/quoted atoms, padding and malformed inputs. |
+| `kbx_test.go` | Synthetic-keybox hermetic tests (blob framing v1/v2, X.509/empty blobs skipped, stale checksums tolerated, trailing padding, corruption) + `TestKbxInteropRealGpg` (opt-in `KBX_INTEROP=1`): two throwaway keys in an isolated `GNUPGHOME`, extracted and parsed back — never the host keyring. |
 | `cardano_test.go` | Unit tests for `eta0FromHTTP` (httptest server: 200 trim, 404 → "not yet", 5xx/transport/timeout → error, never a panic). |
 | `f2lb_test.go` | Unit tests for the f2lb data source against an httptest fixture of the website's `/api/v0` leaderlog endpoints (happy paths, 404/503 mappings — see the website's error contract in `f2lb.go` — nonce.next 404 → `""`, malformed JSON / bad stake strings, URL validation, constructor ping failure). |
 | `koios_test.go` | End-to-end tests of `koiosDataSource` against an httptest Koios fixture (raw epoch reads, typed pool reads, the `koiosURL` override → client-option mapping, `parseNetwork`). |
@@ -89,18 +103,23 @@ Koios, db parity, and node). Env knobs: `SMOKE_EPOCH`, `SMOKE_POOL`,
 `SMOKE_VRF_SEED`, `KOIOS_API_URL`, `SMOKE_DB=1` + `SMOKE_DB_{CERT,KEY,CA}`
 (+ optional `SMOKE_DB_DSN`, `SMOKE_DB_EPOCH`), `SMOKE_NODE_SOCKET`.
 
-CLI flags (see `llt -h`): `-vrf-skey-cborhex`, `-pool-id-bech32`, `-f`
+CLI flags (see `llt -h`): `-vrf-skey-cborhex`, `-vrf-skey-gpg-file` /
+`-vrf-skey-gpg-key` / `-vrf-skey-gpg-keyring` / `-vrf-skey-gpg-command`
+(the GPG-encrypted skey;
+mutually exclusive with `-vrf-skey-cborhex`), `-pool-id-bech32`, `-f`
 (rational, default `1/20`), `-consensus` (`cpraos|tpraos|praos`, default
 `cpraos`), `-epoch-no`, `-all|-prev|-current|-next`, `-only-nonce`,
 `-parallel-factor`, `-tz`, `-data-source` (default `f2lb`), `-config`, and
 the data-source flags above (`-db-*`, `-node-*`, `-f2lb-url`). The
 configurable ones resolve flag > env > config file > default (`config.go`):
-YAML keys `pool-id-bech32`, `data-source`, `tz`, `consensus`, `f`, `parallel-factor`,
+YAML keys `pool-id-bech32`, `vrf-skey.{file,key,keyring,command}`, `data-source`, `tz`,
+`consensus`, `f`, `parallel-factor`,
 `db.{dsn,cert-file,key-file,ca-cert-file}`, `node.{socket,network}`,
 `f2lb.url`, `koios.url`; config discovery `--config`, `./llt.yaml|.yml`,
-`<user config dir>/llt/config.yaml|.yml`. The VRF skey and epoch
-selection are CLI-only by design (the pool id is configurable: an operator
-usually always queries their own pool).
+`<user config dir>/llt/config.yaml|.yml`. The plaintext VRF skey, the GPG
+passphrase (`LLT_GPG_PASSPHRASE` env or terminal prompt only) and epoch
+selection are CLI-only by design (the pool id and the *encrypted*-skey
+references are configurable).
 
 Quirky flag interaction (intentional, pre-existing): if `-prev` or `-next` is
 set without `-all`, `-current` is disabled.
@@ -140,6 +159,17 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
 - `github.com/spf13/viper` — the YAML config layer (`config.go`): binds the
   pflags to config keys + env vars with the flag > env > config > default
   precedence. No cobra: the tool is single-command, so pflag + viper suffice.
+- `github.com/ProtonMail/go-crypto` (openpgp) — in-process decryption of the
+  GPG-encrypted VRF skey (`gpg.go`): the maintained fork of `x/crypto/openpgp`.
+  Deliberately **no os/exec, no `gpg` binary**; the gpg-agent is used, but
+  only via its Assuan socket spoken directly in Go (`gpgagent.go`). Two
+  quirks to respect: the `PromptFunction` contract (the prompt unlocks the
+  keys itself; see `gpg.go`) and `EntityList`/`Entity` APIs living in
+  `keys.go` (no entity.go). `SerializePrivate` re-signs self-signatures and
+  panics on passphrase-protected keys — use `SerializePrivateWithoutSigning`
+  when
+  writing protected fixtures (gpg_test.go).
+- `golang.org/x/term` — the no-echo passphrase prompt on `/dev/tty` (`gpg.go`).
 
 ## ⚠️ Known gotchas (read before touching data access)
 
@@ -171,6 +201,54 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
 
 5. **VRF key parsing** handles four CBOR shapes (see `vrf.go`); if a new shape
    appears, add a case there, not in the consensus call.
+6. **GPG source material** (see `gpg.go`): GnuPG ≥ 2.1 no longer maintains
+   `secring.gpg` — the key must be exported once in classic transferable-secret-key
+   format (`gpg --export-secret-keys 0xKEYID > ~/.gnupg/secring.gpg`, the export
+   stays passphrase-protected). Don't try to parse `private-keys-v1.d/`. And keep
+   the ProtonMail `PromptFunction` contract: the prompt must unlock the candidate
+   keys itself and must error when nothing unlocks, or `ReadMessage` loops.
+7. **gpg-agent Assuan quirks** (see `gpgagent.go`; all pinned against a live
+   agent, don't trust the docs): `GET_PASSPHRASE` takes exactly four args and
+   returns percent-escaped `D` lines under `--data` (plain hex on the OK line
+   otherwise — we use `--data`); cache ids are rejected above 50 chars (hence
+   the keyid, not the fingerprint); there is no PUT_PASSPHRASE; `$GPG_AGENT_INFO`
+   from the session may point at a socket GnuPG ≥ 2.1 relocated to
+   `$XDG_RUNTIME_DIR/gnupg/d.*/` (probe both, and don't just stat the path:
+   a stale socket file dials into nothing, so `gpgAgentConnect` treats a
+   failed handshake as absent). Pinentry display strings pass through
+   undecoded — keep them single words.
+8. **Agent-as-keyring protocol** (see `gpgagentkeyring.go` +
+   `gpgagentpkd.go` + `gpgagent.go`; all live-verified against gpg-agent
+   2.4.7): the flow is `KEYINFO --list` (grips of private-keys-v1.d keys;
+   type C = card, skip for matching) → `READKEY <grip>` (public sexp, never
+   prompts) → `SETKEY <grip>` → `SETKEYDESC <esc>` (consumed per command —
+   re-send before each `PKDECRYPT`; escape `%`→%25, space→`+`, LF→%0A) →
+   `PKDECRYPT`: the agent answers `S INQUIRE_MAXLEN 4096` then
+   `INQUIRE CIPHERTEXT`, the client sends the `(enc-val ...)` sexp as
+   percent-escaped D lines (only `%`/CR/LF escaped — spaces and `+` stay
+   literal — chunked well under the 1002-byte line limit) + `END`; the
+   agent may send `S PADDING <n>` (0 = a card already stripped the PKCS#1
+   padding; -1/absent = llt does the unpadding) and answers with D lines
+   carrying `(value <bytes>)` (RSA: the RAW operation — the PKCS#1 frame
+   with the leading zero MPI-stripped, left-pad to the modulus size when
+   unpadding; ECDH: the shared point `04‖X‖Y`/`40‖X`); a canceled pinentry
+   is an ERR containing "cancel". The agent's sexps carry **no creation
+   time and no key ids** — a v4 fingerprint depends on ctime, so the match
+   must go through the *public* keyring (`pubring.kbx`, `kbx.go`). The
+   PKDECRYPT unprotect **is cached in the agent's RAM** (unlike the old
+   `EXPORT_KEY` path, `CACHE_MODE_IGNORE`): the pinentry fires at most once
+   per agent lifetime — the same silence `gpg -d` enjoys. A scripted
+   pinentry must be a proper Assuan *server*: greeting line first, and
+   `GETPIN` answered with `D <pin>` **plus a trailing `OK`** (the D line
+   alone deadlocks the agent).
+9. **The command keyring is opt-in os/exec** (see `gpgcmd.go`): the whole
+   GPG feature was built "no gpg binary, no os/exec", and that stays true
+   for every built-in path (secring, agent); `keyring: command` and the
+   auto chain's middle step are the only exceptions, by explicit user
+   choice. Don't grow exec past that one command invocation — the
+   contract (argv = command fields + file path, stdout = plaintext, no
+   shell, no timeout because pinentry waits for the user like the agent
+   path does) is deliberately minimal.
 
 ## History (the design rationale — don't regress this)
 
@@ -198,6 +276,102 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
   own pool; the VRF skey and epoch selection remain CLI-only. `pflag` was kept
   (no cobra); viper binds the existing flags. Parity re-verified after the
   switch (koios == f2lb, full JSON diff, epoch 560).
+- **GPG-encrypted VRF skey support** (2026-11): `--vrf-skey-gpg-file` (+
+  `--vrf-skey-gpg-key`/`--vrf-skey-gpg-keyring`) decrypts the encrypted skey in
+  the same process via `ProtonMail/go-crypto` — **no `gpg` binary, no
+  os/exec** (an explicit design constraint for this feature, so the tool runs
+  anywhere without a gpg install). The
+  decrypted payload (cardano-cli skey JSON or raw CBOR hex, `vrf.go`
+  `cborHexFromSkeyBytes`) feeds the same `vrfSeedFromCborHex` path, so the
+  consensus core is untouched. The `vrf-skey.{file,key,keyring}` *references*
+  are config keys (the encrypted file is safe to reference) while the
+  passphrase is env (`LLT_GPG_PASSPHRASE`), a reachable **gpg-agent**
+  (`gpgagent.go`), or a `/dev/tty` prompt, never the
+  config file. GnuPG ≥ 2.1 users export a classic secring once
+  (`gpg --export-secret-keys`; modern private-keys-v1.d/ is unparsable by
+  OpenPGP libraries). Verified: hermetic in-process fixtures + real-`gpg`
+  interop with throwaway keys (binary/armored, signed+encrypted, protected
+  keyring; email/id/0x-id/subkey-id/fingerprint selection) — output
+  byte-identical to the `--vrf-skey-cborhex` path (epoch 560, f2lb).
+- **gpg-agent passphrase integration** (2026-11): when a gpg-agent is
+  reachable it becomes the passphrase source — cache probe (`--no-ask`, no
+  prompt at all within the agent's TTL) then its pinentry (which the agent
+  caches under `llt-vrf-skey:<keyid>`, cleared and re-asked once if stale);
+  a cancel aborts without falling back to the tty prompt; only with no
+  reachable agent does llt prompt on `/dev/tty`. Socket discovery:
+  `$GPG_AGENT_INFO` first (the user's export, e.g.
+  `/run/user/1000/gnupg/S.gpg-agent:0:1`), then homedir and relocated
+  runtime-dir sockets. Still **zero os/exec**: the Assuan protocol is spoken
+  with `net.Dial` in-process. The protocol details (four-arg GET_PASSPHRASE,
+  `--data` D lines, 50-char cache-id limit, no PUT_PASSPHRASE, relocated
+  sockets) were pinned against a live throwaway gpg-agent 2.4.7 with a
+  scripted pinentry, and the full flow (ask → cache hit on the next run →
+  cancel → glob discovery without GPG_AGENT_INFO) was verified end-to-end
+  against that agent with the llt binary — output byte-identical to the
+  `--vrf-skey-cborhex` path.
+- **The gpg-agent as the secret keyring** (2026-11): `--vrf-skey-gpg-keyring
+  agent` (config `vrf-skey.keyring: agent`) removes the one-time
+  `gpg --export-secret-keys` step — the secret key itself comes from the
+  running agent via `KEYWRAP_KEY`/`KEYINFO`/`READKEY`/`SETKEYDESC`+
+  `EXPORT_KEY`, RFC 3394-unwrapped (`gpgkw.go`) and parsed as a canonical
+  S-expression (`gpgsexp.go`). Because the agent exposes no ctime/key ids
+  (and neither does `EXPORT_KEY --openpgp`), the key-id match goes through
+  the public keyring: `kbx.go` parses `pubring.kbx` (framing pinned from
+  GnuPG 2.4.7 `kbx/` sources, SHA-1 trailer tolerated), the ESK key ids and
+  `--vrf-skey-gpg-key` select the entity, the grip is found by `READKEY`
+  public-point match, and the secret-key packet is reassembled from the kbx
+  entity's own `SerializeForHash` body plus the agent's secret MPIs —
+  `packet.Read` then validates (ECDH parse checks d against the point). All
+  still **zero os/exec**. Hermetic tests (fake agent + synthetic kbx,
+  ECDH/RSA shapes) + live verification against a throwaway gpg-agent 2.4.7
+  with a scripted pinentry (ECDH nistp256 subkey + RSA, protected keys):
+  agent == secring == cborhex byte-identical (epoch 560, f2lb), cancel path
+  clean, glob socket discovery works. Live-tested pinentry gotcha: a
+  scripted pinentry must end every transaction with a status line — `GETPIN`
+  answers `D <pin>` **plus** `OK`, or the agent deadlocks. The secring path
+  is untouched and keeps its TTL-silent passphrase behavior; the agent
+  path's pinentry fired once per run (`CACHE_MODE_IGNORE`) — until the
+  PKDECRYPT rework below made it once per agent lifetime.
+- **Agent-as-keyring switched to PKDECRYPT** (2026-12): the agent path used
+  to EXPORT_KEY the secret out of the agent (RFC 3394-unwrapped, reassembled
+  into a secret-key packet) — per-operation consent, so the pinentry fired
+  every run. It now speaks the agent's `PKDECRYPT` instead (what `gpg -d`
+  uses): the agent performs the private-key operation itself, the secret key
+  never leaves the agent, and the unprotect lands in the agent's RAM cache —
+  the pinentry fires at most once per agent lifetime. llt replicates g10's
+  post-processing on the agent's answer (RSA PKCS#1 type-2 unpadding and the
+  `[algo][key][sum16]` validation; the ECDH shared point → RFC 6637 KDF →
+  RFC 3394 unwrap, including the three retry variants for the historical
+  zero-stripping bugs) and the payload decryption/verification with
+  go-crypto's own packet API (`SymmetricallyEncrypted`/`AADEncrypted.Decrypt`
+  + a manual packet walk for the literal data and embedded signatures —
+  `ReadMessage` cannot be used because its API assumes it decrypts the ESK
+  itself; the ESK ciphertext MPIs are unexported anyway, so the raw message
+  is parsed by a own packet walk). `KEYWRAP_KEY`/`EXPORT_KEY` are gone from
+  `gpgagent.go`; `gpgagentkeyring.go` keeps the public-keyring half
+  (candidate resolution, keyboxd bridge, diagnostics), the decrypt half
+  lives in `gpgagentpkd.go`. Live-verified against a throwaway gpg-agent
+  2.4.7 with a scripted, counting pinentry (ECDH nistp256 + RSA, a
+  passphrase-protected key): agent == `gpg -d` payload == `--vrf-skey-cborhex`
+  full-JSON, prompt #1 on first use, **zero prompts** on the next runs (RAM
+  cache; one more after an agent restart), keySpec + armored + cancel
+  ("the pinentry was canceled: ERR 83886179") all clean. Lab gotcha
+  recorded: if the lab agent is dead, llt's socket-candidate order falls
+  through to the *real* agent (`$XDG_RUNTIME_DIR/gnupg/d.*/S.gpg-agent`) —
+  start the throwaway agent explicitly before the run.
+- **The command keyring + auto-resolving default** (2026-12): a fourth
+  keyring mode, `keyring: command` (`vrf-skey.command`, default
+  `gpg --batch --quiet --decrypt`): llt runs the command with the
+  encrypted file as its last argument and reads the plaintext from
+  stdout — the one deliberate opt-in os/exec in the tool (built-in
+  paths stay pure Go). The real gpg then handles keyboxd homes (no
+  pubring.gpg bridge), smartcards and every algorithm natively. An
+  *unset* keyring stopped meaning "the default secring" and became an
+  auto chain instead: the running gpg-agent, else the command binary,
+  else the conventional secring — desktops get the pure-Go agent path
+  with zero configuration, exec only happens when there is no agent.
+  keySpec is ignored by command mode (warned); the resolved auto mode
+  is printed on stderr like "using config file".
 - **Data sources abstracted** (PLAN.md): all external reads now go through the
   `DataSource` interface — koios (default, unchanged output), a cexplorer
   Postgres source (`db`, pgx/v5 + client-cert TLS, the verified SQL), and a

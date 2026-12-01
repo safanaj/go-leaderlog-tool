@@ -3,12 +3,14 @@ module github.com/safanaj/go-leaderlog-tool
 go 1.26.11
 
 require (
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/blinklabs-io/gouroboros v0.220.4
 	github.com/cardano-community/koios-go-client/v4 v4.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/shopspring/decimal v1.3.1
 	github.com/spf13/pflag v1.0.10
 	github.com/spf13/viper v1.21.0
+	golang.org/x/term v0.48.0
 )
 
 require (
@@ -19,6 +21,7 @@ require (
 	github.com/btcsuite/btcd/btcutil v1.2.0 // indirect
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.2.0 // indirect
 	github.com/btcsuite/btcd/chainhash/v2 v2.0.0 // indirect
+	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/consensys/gnark-crypto v0.22.0 // indirect
 	github.com/decred/dcrd/crypto/blake256 v1.1.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect

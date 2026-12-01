@@ -4,10 +4,13 @@ package main
 //
 // The config file holds the *persistent* settings — which data source to use
 // and how to reach it (db DSN + TLS material, node socket, f2lb/koios URLs),
-// the stable knobs (tz, consensus, f, parallel-factor) and the pool id (an
-// operator almost always queries their own pool). Per-run values — the VRF
-// skey, the epoch-selection flags and --config itself — are deliberately
-// CLI-only: secrets and one-shot choices do not belong in a dotfile.
+// the stable knobs (tz, consensus, f, parallel-factor), the pool id (an
+// operator almost always queries their own pool) and the *reference* to a
+// GPG-encrypted VRF skey (path + key selection: the encrypted file is safe
+// to point at, the passphrase is not). Per-run values — the plaintext VRF
+// skey (--vrf-skey-cborhex), the epoch-selection flags and --config itself —
+// are deliberately CLI-only: plaintext secrets and one-shot choices do not
+// belong in a dotfile.
 //
 // Resolution order for every configurable setting (viper's precedence):
 //
@@ -22,6 +25,9 @@ package main
 // Example:
 //
 //	pool-id-bech32: pool1yourpool...
+//	vrf-skey:
+//	  file: ~/cardano/pool-keys/vrf.skey.gpg
+//	  key: you@example.org
 //	data-source: db
 //	tz: Europe/Rome
 //	db:
@@ -56,6 +62,10 @@ type configBinding struct {
 // design; unknown keys in the config file are ignored.
 var configBindings = []configBinding{
 	{"pool-id-bech32", "pool-id-bech32", "", func(v *viper.Viper) { poolIdBech32 = v.GetString("pool-id-bech32") }},
+	{"vrf-skey-gpg-file", "vrf-skey.file", "", func(v *viper.Viper) { vrfSkeyGpgFile = v.GetString("vrf-skey.file") }},
+	{"vrf-skey-gpg-key", "vrf-skey.key", "", func(v *viper.Viper) { vrfSkeyGpgKeySpec = v.GetString("vrf-skey.key") }},
+	{"vrf-skey-gpg-keyring", "vrf-skey.keyring", "", func(v *viper.Viper) { vrfSkeyGpgKeyring = v.GetString("vrf-skey.keyring") }},
+	{"vrf-skey-gpg-command", "vrf-skey.command", "", func(v *viper.Viper) { vrfSkeyGpgCommand = v.GetString("vrf-skey.command") }},
 	{"data-source", "data-source", "", func(v *viper.Viper) { dataSourceStr = v.GetString("data-source") }},
 	{"tz", "tz", "", func(v *viper.Viper) { tz = v.GetString("tz") }},
 	{"consensus", "consensus", "", func(v *viper.Viper) { consensusModeStr = v.GetString("consensus") }},

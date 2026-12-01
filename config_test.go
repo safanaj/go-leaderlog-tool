@@ -31,10 +31,12 @@ func saveConfigGlobals(t *testing.T) func() {
 	pool, src, cfgFile, dsn, cert, key, ca := poolIdBech32, dataSourceStr, configFile, dbDSN, dbCertFile, dbKeyFile, dbCACertFile
 	sock, network, f2lb, koiosU := nodeSocket, nodeNetwork, f2lbURL, koiosURL
 	tzS, cons, fS, pf := tz, consensusModeStr, fStr, parallelFactor
+	gpgFile, gpgKey, gpgRing := vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring
 	return func() {
 		poolIdBech32, dataSourceStr, configFile, dbDSN, dbCertFile, dbKeyFile, dbCACertFile = pool, src, cfgFile, dsn, cert, key, ca
 		nodeSocket, nodeNetwork, f2lbURL, koiosURL = sock, network, f2lb, koiosU
 		tz, consensusModeStr, fStr, parallelFactor = tzS, cons, fS, pf
+		vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring = gpgFile, gpgKey, gpgRing
 	}
 }
 
@@ -50,6 +52,11 @@ func writeConfig(t *testing.T, name, content string) string {
 
 const fullConfigYAML = `
 pool-id-bech32: pool1fromconfig
+vrf-skey:
+  file: /cardano/pool-keys/vrf.skey.gpg
+  key: pool@example.org
+  keyring: /home/operator/.gnupg/secring.gpg
+  command: gpg --batch --quiet --decrypt
 data-source: db
 tz: Europe/Rome
 consensus: tpraos
@@ -82,6 +89,18 @@ func TestLoadConfigFromFile(t *testing.T) {
 
 	if poolIdBech32 != "pool1fromconfig" {
 		t.Errorf("pool-id-bech32 = %q, want pool1fromconfig", poolIdBech32)
+	}
+	if vrfSkeyGpgFile != "/cardano/pool-keys/vrf.skey.gpg" {
+		t.Errorf("vrf-skey.file = %q", vrfSkeyGpgFile)
+	}
+	if vrfSkeyGpgKeySpec != "pool@example.org" {
+		t.Errorf("vrf-skey.key = %q", vrfSkeyGpgKeySpec)
+	}
+	if vrfSkeyGpgKeyring != "/home/operator/.gnupg/secring.gpg" {
+		t.Errorf("vrf-skey.keyring = %q", vrfSkeyGpgKeyring)
+	}
+	if vrfSkeyGpgCommand != "gpg --batch --quiet --decrypt" {
+		t.Errorf("vrf-skey.command = %q", vrfSkeyGpgCommand)
 	}
 	if dataSourceStr != "db" {
 		t.Errorf("data-source = %q, want db", dataSourceStr)
