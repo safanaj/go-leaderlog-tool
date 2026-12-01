@@ -60,8 +60,8 @@ func TestResolveVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name, injected, mainVersion, rev, modified, want string
 	}{
-		{"ldflags wins", "v0.1", "v0.0.0-x", "deadbeef", "false", "v0.1"},
-		{"go install version", "", "v0.1", "", "false", "v0.1"},
+		{"ldflags wins", "v0.1.0", "v0.0.0-x", "deadbeef", "false", "v0.1.0"},
+		{"go install version", "", "v0.1.0", "", "false", "v0.1.0"},
 		{"devel is not a version", "", "(devel)", "", "false", "unknown"},
 		{"vcs hash, short already", "", "(devel)", "c27a1d7", "false", "c27a1d7"},
 		{"vcs hash, long is truncated", "", "(devel)", "c27a1d77a8b01234", "false", "c27a1d77"},

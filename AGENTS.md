@@ -68,7 +68,7 @@ never a float. This matters for exact reproduction.
 | `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only; the Mark nonce is the Praos blend `blake2b_256(candidate ‖ lastEpochBlockNonce)`, not the raw `CandidateNonce`). |
 | `f2lb.go` | `f2lbDataSource`: the f2lb website's db-backed `/api/v0` leaderlog endpoints + its node-backed `nonce.next` (see the data-source table). |
 | `timing.go` | Pure slot↔epoch↔time math. Constants: `systemStartUnixEpoch=1506203091`, `EpochLength=432000`, `FirstShelleyEpoch=208`, `SlotInEpochForNextNonce=302400`. |
-| `version.go` | `--version`: `versionString`/`resolveVersion` pick the version from the ldflags value the Makefile injects (`git describe --tags --always --dirty`, so the tag is the source of truth), else the embedded module version (a `go install mod@v0.1` build), else Go's vcs stamp (short hash, `-dirty`), else "unknown". The flag exits in `parseFlags` right after `flag.Parse` — deliberately *before* config resolution, so it answers even with a broken config. |
+| `version.go` | `--version`: `versionString`/`resolveVersion` pick the version from the ldflags value the Makefile injects (`git describe --tags --always --dirty`, so the tag is the source of truth), else the embedded module version (a `go install mod@v0.1.0` build), else Go's vcs stamp (short hash, `-dirty`), else "unknown". The flag exits in `parseFlags` right after `flag.Parse` — deliberately *before* config resolution, so it answers even with a broken config. |
 | `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). Plus `cborHexFromSkeyBytes`: the decrypted-skey payload parser (cardano-cli JSON `cborHex` field or a raw CBOR-hex file) — also the parser behind the plaintext `--vrf-skey-file` source via `vrfSkeyFromFile`. |
 | `main_test.go` | Unit tests: `parseRat`, `parseMode`, `vrfSeedFromCborHex`, the mode-aware VRF input, a parity test asserting the `Prove`+`CheckVRFOutput` pipeline agrees with `IsSlotLeaderFromComponentsWithMode`, and fail-fast tests for the slot sweep (injected `Prove` failure, pre-Shelley epoch rejection, clamped negative `-parallel-factor`). |
 | `config_test.go` | Unit tests for the config layer: every key resolved from a YAML file, the flag > env > config > default precedence, per-run flags not configurable, `--config`/discovery errors and search order. |
@@ -89,8 +89,15 @@ never a float. This matters for exact reproduction.
 
 The build stamps the git-derived version into the binary
 (`VERSION ?= $(shell git describe --tags --always --dirty)`; release tags
-like `v0.1` are the version source — `llt --version` prints it, see
-`version.go`). Toolchain: **Go ≥ 1.26.11** is required (gouroboros v0.220.4). The repo sets
+like `v0.1.0` are the version source — `llt --version` prints it, see
+`version.go`). **Tag releases as `vX.Y.Z`** — the `v` plus *three* numeric
+components is what the Go module system resolves: `go run`/`go install`/
+`go get` of `github.com/safanaj/go-leaderlog-tool@version` (and `@latest`)
+ignore tags like `0.1` (no `v`) or `v0.1` (two parts) entirely and fall
+back to a HEAD pseudo-version (`v0.0.0-<date>-<hash>`); `git describe` is
+the only consumer that accepts any tag shape. The module path in `go.mod`
+must also equal the repo's URL path (it does:
+`github.com/safanaj/go-leaderlog-tool`). Toolchain: **Go ≥ 1.26.11** is required (gouroboros v0.220.4). The repo sets
 `GOTOOLCHAIN=auto` so the correct toolchain is fetched automatically. A system
 `go1.26.11` is already present.
 
@@ -394,11 +401,26 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
 - **`--version` flag** (2026-12): prints `llt <version>` and exits 0 before
   any config resolution (a broken config must not hide the version). The
   version comes from the Makefile's ldflags injection (`git describe` —
-  `v0.1` on the tagged release, `v0.1-N-g<hash>` after, short hash before
-  any tag), else the module version Go embeds for `go install
+  `v0.1.0` on the tagged release, `v0.1.0-N-g<hash>` after, short hash
+  before any tag), else the module version Go embeds for `go install
   mod@vX.Y.Z` builds, else the vcs stamp a plain `go build` records. Tag
-  releases as `vX.Y`; local tags are NOT seen by plain `go build` — only
-  `make` (or `go install @version`) turns the tag into the printed value.
+  releases as `vX.Y.Z` — full three-component tags are mandatory for module
+  resolution (see "Build / test / run"); local tags are NOT seen by plain
+  `go build` — only `make` (or `go install @version`) turns the tag into
+  the printed value.
+- **Repo renamed to `github.com/safanaj/go-leaderlog-tool` + tag `v0.1.0`**
+  (2026-12): the repo briefly lived as `go-leaderlog-tool-experiment`, which
+  broke `go run`-by-path — a module's name is what its `go.mod` *declares*,
+  Go fetches by that path and refuses on mismatch, and github.com has no
+  alias mechanism; renaming the repo to match `go.mod` was the zero-code fix
+  (GitHub redirects the old name). The first release tag `v0.1` was then
+  invisible to module resolution (versions need `vX.Y.Z`, see "Build /
+  test / run") and was re-tagged `v0.1.0`. Verified end-to-end:
+  `go run github.com/safanaj/go-leaderlog-tool@v0.1.0 --version`. The
+  pseudo-versions the proxy cached along the way (under both repo names)
+  are immutable-but-harmless; a *valid* published tag must never be moved —
+  proxy.golang.org and the checksum db freeze it forever (cut a higher one
+  instead).
 - **Data sources abstracted** (PLAN.md): all external reads now go through the
   `DataSource` interface — koios (default, unchanged output), a cexplorer
   Postgres source (`db`, pgx/v5 + client-cert TLS, the verified SQL), and a

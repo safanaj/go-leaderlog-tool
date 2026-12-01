@@ -16,9 +16,13 @@ PKG        := .
 GO         := go
 
 # Version stamped into the binary (`llt --version`): git describe derives it
-# from the release tags (v0.1 on the tagged commit, v0.1-N-g<hash> afterwards,
-# -dirty when the tree is modified, short hash before the first tag). A
-# non-make `go build` still gets a sensible version from what Go embeds.
+# from the release tags (v0.1.0 on the tagged commit, v0.1.0-N-g<hash>
+# afterwards, -dirty when the tree is modified, short hash before the first
+# tag). Release tags must be full vX.Y.Z (v + three numeric components):
+# git describe accepts any tag shape, but the module system behind
+# `go run`/`go install mod@version` resolves only vX.Y.Z tags — `0.1` and
+# `v0.1` are invisible to it. A non-make `go build` still gets a sensible
+# version from what Go embeds.
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 
 # gouroboros v0.220.4 requires go >= 1.26.11; let the toolchain auto-select it.

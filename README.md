@@ -416,9 +416,14 @@ Quirk (intentional): passing `--prev` or `--next` **without** `--all`
 disables `--current`. `--only-nonce` prints just the nonce(s) and needs no
 VRF key at all — handy for monitoring.
 
-`llt --version` prints the version: `v0.1` when built (`make`) from the
-tagged release commit, `v0.1-3-g<hash>` a few commits later, or the commit
+`llt --version` prints the version: `v0.1.0` when built (`make`) from the
+tagged release commit, `v0.1.0-3-g<hash>` a few commits later, or the commit
 hash when built from an untagged checkout — the tag is the source of truth.
+Release tags must be full `vX.Y.Z` (v plus three numeric components):
+`git describe` (the `make` path) accepts any tag shape, but the Go module
+system resolves only `vX.Y.Z` — `0.1` and `v0.1` tags are invisible to
+`go run`/`go install` `module@version` and `@latest` (which then serve a
+HEAD pseudo-version instead).
 
 Examples:
 

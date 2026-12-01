@@ -4,12 +4,18 @@ import "runtime/debug"
 
 // version is injected at build time by the Makefile
 // (`-ldflags "-X main.version=$(git describe --tags --always --dirty)"`), so a
-// `make build` of the tagged release prints "v0.1" (and "v0.1-3-g<hash>"
+// `make build` of the tagged release prints "v0.1.0" (and "v0.1.0-3-g<hash>"
 // after three more commits). Unset, versionString falls back to what Go
 // embeds in the binary: the module version for `go install
-// github.com/safanaj/go-leaderlog-tool@v0.1` builds, else the vcs stamp a
+// github.com/safanaj/go-leaderlog-tool@v0.1.0` builds, else the vcs stamp a
 // plain `go build` records (short commit hash, "-dirty" if the tree is
 // modified), else "unknown".
+//
+// Release tags must be full "vX.Y.Z" (v + three numeric components):
+// git describe accepts any tag shape, but the module system behind
+// go run/go install "module@version" and @latest only resolves vX.Y.Z
+// tags — "0.1" and "v0.1" are invisible to it, so @latest then serves a
+// HEAD pseudo-version (v0.0.0-<date>-<hash>) instead.
 var version string
 
 // versionString resolves the version llt --version prints.
