@@ -4,7 +4,7 @@ package main
 // fixtures built with go-crypto packet serializers) except
 // TestKbxInteropRealGpg, which shells out to gpg ONLY when KBX_INTEROP=1
 // and always into a throwaway GNUPGHOME under the test's temp dir —
-// never ~/.gnupg or any real keyring.
+// never the host's real ~/.gnupg or any real keyring.
 
 import (
 	"bytes"

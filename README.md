@@ -455,20 +455,20 @@ A few progress lines (`epoch:`, `eta0:`, `slots range:`), then a JSON summary:
 ```json
 {
   "Epoch": 560,
-  "PoolStake": "65599936811497",
-  "TotalStake": "22086101194918576",
-  "PoolStakeInADA": "65599936.811497",
-  "Nonce": "e7e54690e4d7bd0e32f41f60dee4c6a0f5ded5d1513b1e36309fa7a19c1c00fb",
+  "PoolStake": "10000000000000",
+  "TotalStake": "24000000000000000",
+  "PoolStakeInADA": "10000000.000000",
+  "Nonce": "9d5a3c81f0e2b4d67c8a1e5f9b2d4c6e8a0f2b4d6c8e0a2f4b6d8c0e2a4f6b8d",
   "Consensus": "cpraos",
   "F": "1/20",
-  "Ideal": 64.15612346530132,
-  "Performance": 0.9819795305131457,
+  "Ideal": 90.0,
+  "Performance": 0.011111111111111112,
   "AssignedSlots": [
     {
       "Epoch": 560,
-      "Slot": 156563134,
-      "SlotInEpoch": 6334,
-      "Time": "2025-05-24T23:30:25Z"
+      "Slot": 334026400,
+      "SlotInEpoch": 100000,
+      "Time": "2025-05-26T01:31:31Z"
     }
   ]
 }

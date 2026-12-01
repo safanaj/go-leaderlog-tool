@@ -272,7 +272,7 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
   access params, tz/consensus/f/parallel-factor) now resolve
   flag > env > config file > default via viper (`config.go`); discovery is
   `--config`, `./llt.yaml|.yml`, `<user config dir>/llt/config.yaml|.yml`.
-  The hard-coded `internal-db.example.invalid` default DSN was removed (it also made the
+  The hard-coded internal-host default DSN was removed (it also made the
   `DB_DSN` env dead: the non-empty flag default always won) — the DSN now
   comes from flag/env/config and is a startup error if absent. The pool id
   became configurable too (`pool-id-bech32`) — operators always query their
@@ -413,7 +413,7 @@ delete if you want a leaner clone.
 ## Reference repos (clone/checkout locations, if available)
 
 - `gouroboros` (E34 + VRF, the authority we follow):
-  `~/.local/gocode/pkg/mod/github.com/blinklabs-io/gouroboros@v0.220.4/`
+  `$GOMODCACHE/github.com/blinklabs-io/gouroboros@v0.220.4/`
   — key files: `consensus/e34.go`, `consensus/eligibility.go`,
   `consensus/leader.go`, `vrf/vrf.go`.
 - `cncli` (Rust reference, `leaderlog`): `~/src/Others/cncli`
