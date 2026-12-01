@@ -109,7 +109,9 @@ func gpgCommandDecrypt(file, command string) ([]byte, error) {
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("the command keyring needs --vrf-skey-gpg-command (config vrf-skey.command) to be non-empty")
 	}
-	argv = append(argv, file)
+	// gpg (and any sane tool) does not expand "~" — that is a shell thing;
+	// the path is one argv element, so expand it here.
+	argv = append(argv, expandHomePath(file))
 	cmd := exec.Command(argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

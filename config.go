@@ -26,8 +26,10 @@ package main
 //
 //	pool-id-bech32: pool1yourpool...
 //	vrf-skey:
-//	  file: ~/cardano/pool-keys/vrf.skey.gpg
-//	  key: you@example.org
+//	  file: ~/cardano/pool-keys/vrf.skey
+//	  gpg:
+//	    file: ~/cardano/pool-keys/vrf.skey.gpg
+//	    key: you@example.org
 //	data-source: db
 //	tz: Europe/Rome
 //	db:
@@ -62,10 +64,11 @@ type configBinding struct {
 // design; unknown keys in the config file are ignored.
 var configBindings = []configBinding{
 	{"pool-id-bech32", "pool-id-bech32", "", func(v *viper.Viper) { poolIdBech32 = v.GetString("pool-id-bech32") }},
-	{"vrf-skey-gpg-file", "vrf-skey.file", "", func(v *viper.Viper) { vrfSkeyGpgFile = v.GetString("vrf-skey.file") }},
-	{"vrf-skey-gpg-key", "vrf-skey.key", "", func(v *viper.Viper) { vrfSkeyGpgKeySpec = v.GetString("vrf-skey.key") }},
-	{"vrf-skey-gpg-keyring", "vrf-skey.keyring", "", func(v *viper.Viper) { vrfSkeyGpgKeyring = v.GetString("vrf-skey.keyring") }},
-	{"vrf-skey-gpg-command", "vrf-skey.command", "", func(v *viper.Viper) { vrfSkeyGpgCommand = v.GetString("vrf-skey.command") }},
+	{"vrf-skey-file", "vrf-skey.file", "", func(v *viper.Viper) { vrfSkeyFile = v.GetString("vrf-skey.file") }},
+	{"vrf-skey-gpg-file", "vrf-skey.gpg.file", "", func(v *viper.Viper) { vrfSkeyGpgFile = v.GetString("vrf-skey.gpg.file") }},
+	{"vrf-skey-gpg-key", "vrf-skey.gpg.key", "", func(v *viper.Viper) { vrfSkeyGpgKeySpec = v.GetString("vrf-skey.gpg.key") }},
+	{"vrf-skey-gpg-keyring", "vrf-skey.gpg.keyring", "", func(v *viper.Viper) { vrfSkeyGpgKeyring = v.GetString("vrf-skey.gpg.keyring") }},
+	{"vrf-skey-gpg-command", "vrf-skey.gpg.command", "", func(v *viper.Viper) { vrfSkeyGpgCommand = v.GetString("vrf-skey.gpg.command") }},
 	{"data-source", "data-source", "", func(v *viper.Viper) { dataSourceStr = v.GetString("data-source") }},
 	{"tz", "tz", "", func(v *viper.Viper) { tz = v.GetString("tz") }},
 	{"consensus", "consensus", "", func(v *viper.Viper) { consensusModeStr = v.GetString("consensus") }},
@@ -124,20 +127,41 @@ func loadConfig(fs *pflag.FlagSet) error {
 	return nil
 }
 
+// expandHomePath expands a leading "~" or "~/" to the user's home directory,
+// like a shell does for unquoted arguments — Go's os functions do not. Paths
+// without a leading tilde and "~user" forms are returned unchanged; a failing
+// home lookup leaves the path untouched. Applied where paths are *used*
+// (file opens, the db DSN, the command-mode argv), so flag-, env- and
+// config-sourced values all behave the same.
+func expandHomePath(p string) string {
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return p
+	}
+	if len(p) > 1 && p[0] == '~' && (p[1] == '/' || p[1] == os.PathSeparator) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
 // configFilePath picks the config file: the --config path when given (it must
 // exist and be a regular file), else the first existing candidate among the
 // search locations, else "" (no config file).
 func configFilePath() (string, error) {
-	if p := strings.TrimSpace(configFile); p != "" {
+	if p := expandHomePath(strings.TrimSpace(configFile)); p != "" {
 		fi, err := os.Stat(p)
 		if err != nil {
-			return "", fmt.Errorf("--config %s: %w", p, err)
+			return "", fmt.Errorf("--config %s: %w", configFile, err)
 		}
 		if fi.IsDir() {
-			return "", fmt.Errorf("--config %s: is a directory", p)
+			return "", fmt.Errorf("--config %s: is a directory", configFile)
 		}
 		if !fi.Mode().IsRegular() {
-			return "", fmt.Errorf("--config %s: is not a regular file", p)
+			return "", fmt.Errorf("--config %s: is not a regular file", configFile)
 		}
 		return p, nil
 	}

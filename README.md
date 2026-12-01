@@ -41,7 +41,7 @@ JSON diffs: `koios` == `db` == `node` for the current epoch, and
 
 | | |
 |---|---|
-| **Secret (local only)** | your pool's VRF signing key — the `cborHex` string inside `vrf.skey`, passed as `--vrf-skey-cborhex`, or the whole file GPG-encrypted and decrypted in-process |
+| **Secret (local only)** | your pool's VRF signing key — the `cborHex` string inside `vrf.skey` (`--vrf-skey-cborhex`), the file itself (`--vrf-skey-file`, plaintext on disk), or the file GPG-encrypted and decrypted in-process |
 | **Pool id** | the bech32 `pool1...` id — on the CLI or in the config file (`pool-id-bech32`), since you usually always query your own pool |
 | **A data source** | internet (the f2lb website — the default — or Koios), or a local node socket / db-sync if you have one |
 
@@ -54,16 +54,25 @@ cardano-cli node key-gen-VRF \
 ```
 
 `vrf.skey` is JSON; pass the value of its `cborHex` field to
-`--vrf-skey-cborhex`. All known CBOR shapes are accepted: the bare 32-byte
-seed, the `0x5820` bytestring, the modern 64-byte extended key
-(`0x5840…`, `VrfSigningKey_PraosVRF` as written by current `cardano-cli`), and
-the `0x839820…` 3-tuple form. If your skey is **GPG-encrypted** at rest,
-`llt` can also decrypt it itself — see [GPG-encrypted VRF
-skey](#gpg-encrypted-vrf-skey) below.
+`--vrf-skey-cborhex`, or point `--vrf-skey-file` at the file itself
+(cardano-cli skey JSON or raw CBOR hex — nothing is ever written back, so
+plaintext-on-disk users keep their `0600` file and their workflow). All
+known CBOR shapes are accepted: the bare 32-byte seed, the `0x5820`
+bytestring, the modern 64-byte extended key (`0x5840…`,
+`VrfSigningKey_PraosVRF` as written by current `cardano-cli`), and the
+`0x839820…` 3-tuple form. If your skey is **GPG-encrypted** at rest, `llt`
+can also decrypt it itself — see [GPG-encrypted VRF
+skey](#gpg-encrypted-vrf-skey) below. The three sources
+(`--vrf-skey-cborhex`, `--vrf-skey-file`, `--vrf-skey-gpg-file`) are
+mutually exclusive: setting more than one is an error.
 
 **Privacy:** the VRF skey never leaves the machine — whether passed on the
-command line or read from a GPG-encrypted file — and the plaintext value
-cannot be set from the config file. Only the pool id (a public value — CLI
+command line, read from a plaintext file, or read from a GPG-encrypted
+file — and the secret *value* (the CBOR hex) cannot be set from the config
+file, only from the CLI. The config may reference a *file path* (plaintext
+`vrf-skey.file` or encrypted `vrf-skey.gpg.file`): a reference, not the
+secret — protect it with file permissions, exactly as GnuPG protects its
+own key material. Only the pool id (a public value — CLI
 flag or config file) and epoch numbers go over the wire, and only with the
 koios/f2lb/db sources. Nobody can compute your schedule *without* your VRF
 skey — that is the point of VRF.
@@ -115,32 +124,38 @@ validated path as `--vrf-skey-cborhex`.
   the one exception); a canceled pinentry aborts the run (no fallback
   double-prompt). The passphrase is never stored in the config file.
 
-All of it is config-file keys — `vrf-skey.file`, `vrf-skey.key`,
-`vrf-skey.keyring`, `vrf-skey.command` — so your
+All of it is config-file keys — `vrf-skey.gpg.file`, `vrf-skey.gpg.key`,
+`vrf-skey.gpg.keyring`, `vrf-skey.gpg.command` — so your
 `~/.config/llt/config.yaml` can reference the encrypted key and **the
 secret disappears from the command line entirely**:
 
 ```yaml
 pool-id-bech32: pool1yourpool...
 vrf-skey:
-  file: ~/cardano/pool-keys/vrf.skey.gpg
-  key: you@example.org
-  keyring: agent          # one of the four modes below (unset = auto)
+  gpg:
+    file: ~/cardano/pool-keys/vrf.skey.gpg
+    key: you@example.org
+    keyring: agent        # one of the four modes below (unset = auto)
 ```
 
-`vrf-skey.keyring` selects one of **four keyring behaviors**:
+(If you keep the skey in **plaintext** on disk instead, `vrf-skey.file`
+points at it — same zero-typing result, no GPG involved; the two are
+mutually exclusive, like the flags.)
+
+`vrf-skey.gpg.keyring` selects one of **four keyring behaviors**:
 
 | `keyring:` | what decrypts the file | passphrase / prompt behavior |
 |---|---|---|
 | `agent` | the running gpg-agent itself, via its `PKDECRYPT` command (what `gpg -d` uses) — the secret key never leaves the agent, no secret material on disk | agent's own pinentry, **at most once per agent lifetime** (RAM cache, like `gpg -d`) |
-| `command` | the command of `vrf-skey.command` (default `gpg --batch --quiet --decrypt`), run with the file as its last argument — the one opt-in os/exec path; gpg handles keyboxd homes, smartcards and every algorithm natively | gpg's own pinentry, same once-per-agent-lifetime silence |
+| `command` | the command of `vrf-skey.gpg.command` (default `gpg --batch --quiet --decrypt`), run with the file as its last argument — the one opt-in os/exec path; gpg handles keyboxd homes, smartcards and every algorithm natively | gpg's own pinentry, same once-per-agent-lifetime silence |
 | a secring path | llt in-process (ProtonMail/go-crypto) against the one-time `gpg --export-secret-keys` export | `LLT_GPG_PASSPHRASE` env → agent's cached `GET_PASSPHRASE` (TTL window) → terminal prompt |
 | unset (auto) | **agent if reachable → command if available → the default secring** (`$GNUPGHOME` or `~/.gnupg` `secring.gpg`); the resolved mode is printed on stderr | whichever path wins above |
 
 The auto mode means the common desktop needs no configuration at all:
 with a gpg-agent running, the pure-Go agent path just works — and
-os/exec only happens when there is no agent to talk to. `--vrf-skey-gpg-key`
-does not apply to the `command` mode (gpg picks its own key; a warning
+os/exec only happens when there is no agent to talk to. A plaintext
+`vrf-skey.file` short-circuits all of this — no keyring at all.
+`--vrf-skey-gpg-key` does not apply to the `command` mode (gpg picks its own key; a warning
 says so, put `-u` in the command if you need it).
 
 ```sh
@@ -149,7 +164,7 @@ says so, put `-u` in the command if you need it).
 
 ### The gpg-agent as the secret keyring
 
-With `--vrf-skey-gpg-keyring agent` (or `vrf-skey.keyring: agent`), the
+With `--vrf-skey-gpg-keyring agent` (or `vrf-skey.gpg.keyring: agent`), the
 one-time secring export is not needed at all: llt asks your running
 gpg-agent to *perform the private-key decryption itself* — the agent's
 `PKDECRYPT` command, exactly what `gpg -d` uses — so **the secret key
@@ -195,7 +210,7 @@ that packet with that key. Requirements:
 ### The command keyring (letting gpg decrypt)
 
 `keyring: command` is the explicit opt-out: llt runs the command
-(`vrf-skey.command`, default `gpg --batch --quiet --decrypt`) with the
+(`vrf-skey.gpg.command`, default `gpg --batch --quiet --decrypt`) with the
 encrypted file as its **last argument** and takes the plaintext from
 stdout. This is the one place llt uses os/exec — deliberately, and only
 because you asked for it; every built-in path stays pure Go. The payoff
@@ -209,9 +224,10 @@ add `-u`/`--local-user` to the command if you need to pin one).
 
 ```yaml
 vrf-skey:
-  file: ~/cardano/pool-keys/vrf.skey.gpg
-  keyring: command
-  # command: gpg --batch --quiet --decrypt   # the default
+  gpg:
+    file: ~/cardano/pool-keys/vrf.skey.gpg
+    keyring: command
+    # command: gpg --batch --quiet --decrypt   # the default
 ```
 
 ## Configuration file
@@ -224,11 +240,14 @@ environment variables:
 # ~/.config/llt/config.yaml (or ./llt.yaml, or --config <path>)
 # Your own pool — you query it every time:
 pool-id-bech32: pool1yourpool...
-# Your GPG-encrypted VRF skey — see the GPG section above:
+# Your VRF skey — see the GPG section above. Encrypted:
 vrf-skey:
-  file: ~/cardano/pool-keys/vrf.skey.gpg
-  key: you@example.org
-  keyring: ~/.gnupg/secring.gpg
+  gpg:
+    file: ~/cardano/pool-keys/vrf.skey.gpg
+    key: you@example.org
+    keyring: ~/.gnupg/secring.gpg
+  # ...or plaintext on disk instead of the whole gpg: block:
+  # file: ~/cardano/pool-keys/vrf.skey
 data-source: db
 tz: Europe/Rome
 parallel-factor: 20
@@ -257,8 +276,14 @@ koios:
 - **Configurable keys** mirror the flags: `pool-id-bech32`, `data-source`,
   `tz`, `consensus`, `f`, `parallel-factor`,
   `db.{dsn,cert-file,key-file,ca-cert-file}`, `node.{socket,network}`,
-  `f2lb.url`, `koios.url`, and the GPG-skey *references* `vrf-skey.file`,
-  `vrf-skey.key`, `vrf-skey.keyring`. Unknown keys are ignored.
+  `f2lb.url`, `koios.url`, the plaintext skey *reference* `vrf-skey.file`,
+  and the GPG-skey *references* `vrf-skey.gpg.file`, `vrf-skey.gpg.key`,
+  `vrf-skey.gpg.keyring`, `vrf-skey.gpg.command`. Unknown keys are ignored.
+- **`~` paths work** in config values (and in a quoted `--config "~/…"`):
+  every file path llt opens — the skey files, the GPG keyring, the db TLS
+  material, the config file itself — expands a leading `~`/`~/` to the home
+  directory, like a shell would for an unquoted argument. `~user` forms and
+  tildes mid-path are left alone.
 - **Not configurable** — by design: the plaintext VRF skey
   (`--vrf-skey-cborhex`), the GPG passphrase (env `LLT_GPG_PASSPHRASE` or
   terminal prompt only) and the epoch-selection flags (`--epoch-no`, `--all`,
@@ -355,30 +380,32 @@ client-certificate TLS.
 
 ```
 Usage of llt:
-      --all                       compute for all epochs
-      --config string             YAML config file (default: ./llt.yaml or <user config dir>/llt/config.yaml, if present)
-      --consensus string          Consensus mode: cpraos, tpraos, praos (config: consensus) (default "cpraos")
-      --current                   compute for current epoch (default true)
-      --data-source string        data source: f2lb, koios, db, or node (config: data-source) (default "f2lb")
-      --db-ca-cert-file string    CA certificate for --data-source db (sslrootcert); env DB_CA_CERT_FILE; config db.ca-cert-file
-      --db-cert-file string       client TLS certificate for --data-source db (sslcert); env DB_CERT_FILE; config db.cert-file
-      --db-dsn string             Postgres DSN (keyword format) for --data-source db; env DB_DSN; config db.dsn
-      --db-key-file string        client TLS key for --data-source db (sslkey); env DB_KEY_FILE; config db.key-file
-      --epoch-no int              compute for a past epoch
-      --f string                  Active slot coefficient f as a rational (e.g. 1/20 or 0.05; config: f) (default "1/20")
-      --f2lb-url string           f2lb website API base URL for --data-source f2lb; env F2LB_API_URL; config f2lb.url (default "https://f2lb.bardels.me/api/v0")
-      --next                      compute for next epoch
-      --node-network string       network for --data-source node: mainnet, preprod, preview; env NODE_NETWORK; config node.network (default "mainnet")
-      --node-socket string        cardano-node node-to-client socket for --data-source node; env NODE_SOCKET; config node.socket
-      --only-nonce                just get nonce
-      --parallel-factor int       concurrency = NumCPU * this (config: parallel-factor) (default 30)
-      --pool-id-bech32 string     Pool id as bech32 (config: pool-id-bech32)
-      --prev                      compute for previous epoch
-      --tz string                 Time zone for the output (config: tz) (default "Local")
-      --vrf-skey-cborhex string       VRF skey as CBOR hex (or use --vrf-skey-gpg-file)
-      --vrf-skey-gpg-file string      GPG-encrypted VRF skey file (config: vrf-skey.file); alternative to --vrf-skey-cborhex
-      --vrf-skey-gpg-key string       private key to use: key id, fingerprint or identity substring (config: vrf-skey.key)
-      --vrf-skey-gpg-keyring string   GPG secret keyring file, or 'agent' to take the key from the running gpg-agent (config: vrf-skey.keyring; default: $GNUPGHOME or ~/.gnupg secring.gpg)
+      --all                           compute for all epochs
+      --config string                 YAML config file (default: ./llt.yaml or <user config dir>/llt/config.yaml, if present)
+      --consensus string              Consensus mode: cpraos, tpraos, praos (config: consensus) (default "cpraos")
+      --current                       compute for current epoch (default true)
+      --data-source string            data source: f2lb, koios, db, or node (config: data-source) (default "f2lb")
+      --db-ca-cert-file string        CA certificate for --data-source db (sslrootcert); env DB_CA_CERT_FILE; config db.ca-cert-file
+      --db-cert-file string           client TLS certificate for --data-source db (sslcert); env DB_CERT_FILE; config db.cert-file
+      --db-dsn string                 Postgres DSN (keyword format) for --data-source db; env DB_DSN; config db.dsn
+      --db-key-file string            client TLS key for --data-source db (sslkey); env DB_KEY_FILE; config db.key-file
+      --epoch-no int                  compute for a past epoch
+      --f string                      Active slot coefficient f as a rational (e.g. 1/20 or 0.05; config: f) (default "1/20")
+      --f2lb-url string               f2lb website API base URL for --data-source f2lb; env F2LB_API_URL; config f2lb.url (default "https://f2lb.bardels.me/api/v0")
+      --next                          compute for next epoch
+      --node-network string           network for --data-source node: mainnet, preprod, preview; env NODE_NETWORK; config node.network (default "mainnet")
+      --node-socket string            cardano-node node-to-client socket for --data-source node; env NODE_SOCKET; config node.socket
+      --only-nonce                    just get nonce
+      --parallel-factor int           concurrency = NumCPU * this (config: parallel-factor) (default 30)
+      --pool-id-bech32 string         Pool id as bech32 (config: pool-id-bech32)
+      --prev                          compute for previous epoch
+      --tz string                     Time zone for the output (config: tz) (default "Local")
+      --vrf-skey-cborhex string       VRF skey as CBOR hex (or use --vrf-skey-file / --vrf-skey-gpg-file)
+      --vrf-skey-file string          VRF skey file in clear on disk: a cardano-cli skey JSON (cborHex field) or raw CBOR hex (config: vrf-skey.file)
+      --vrf-skey-gpg-command string   command that decrypts --vrf-skey-gpg-file when the keyring is 'command': the encrypted file is passed as the last argument, the plaintext must go to stdout (config: vrf-skey.gpg.command; default: 'gpg --batch --quiet --decrypt')
+      --vrf-skey-gpg-file string      GPG-encrypted VRF skey file (config: vrf-skey.gpg.file); alternative to --vrf-skey-cborhex and --vrf-skey-file
+      --vrf-skey-gpg-key string       private key to use: key id, fingerprint or identity substring (config: vrf-skey.gpg.key)
+      --vrf-skey-gpg-keyring string   GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.gpg.keyring)
 ```
 
 Epoch selection: `--current` (default), `--prev`, `--next`, `--all`
@@ -398,6 +425,9 @@ Examples:
 
 # Same via Koios instead of the website:
 ./llt --data-source koios --pool-id-bech32 pool1... --vrf-skey-cborhex 5840...
+
+# Or point straight at the skey file (cardano-cli JSON or CBOR hex):
+./llt --vrf-skey-file vrf.skey
 
 # The upcoming epoch, as soon as its candidate nonce exists:
 ./llt --next --pool-id-bech32 pool1... --vrf-skey-cborhex 5840...

@@ -21,7 +21,8 @@ import (
 
 var (
 	vrfSKeyCborHex, poolIdBech32, tz     string
-	vrfSkeyGpgFile, vrfSkeyGpgKeySpec    string
+	vrfSkeyFile, vrfSkeyGpgFile          string
+	vrfSkeyGpgKeySpec                    string
 	vrfSkeyGpgKeyring, vrfSkeyGpgCommand string
 	onlyNonce, all, prev, current, next  bool
 	parallelFactor, epochNo              int
@@ -43,11 +44,12 @@ var (
 // the config layer (flag > env > config file > default) by loadConfig; the
 // per-run flags and the key/pool identity are CLI-only.
 func registerFlags(fs *flag.FlagSet) {
-	fs.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex (or use --vrf-skey-gpg-file)")
-	fs.StringVar(&vrfSkeyGpgFile, "vrf-skey-gpg-file", "", "GPG-encrypted VRF skey file (config: vrf-skey.file); alternative to --vrf-skey-cborhex")
-	fs.StringVar(&vrfSkeyGpgKeySpec, "vrf-skey-gpg-key", "", "private key to use: key id, fingerprint or identity substring (config: vrf-skey.key)")
-	fs.StringVar(&vrfSkeyGpgKeyring, "vrf-skey-gpg-keyring", "", "GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.keyring)")
-	fs.StringVar(&vrfSkeyGpgCommand, "vrf-skey-gpg-command", "", "command that decrypts --vrf-skey-gpg-file when the keyring is 'command': the encrypted file is passed as the last argument, the plaintext must go to stdout (config: vrf-skey.command; default: 'gpg --batch --quiet --decrypt')")
+	fs.StringVar(&vrfSKeyCborHex, "vrf-skey-cborhex", "", "VRF skey as CBOR hex (or use --vrf-skey-file / --vrf-skey-gpg-file)")
+	fs.StringVar(&vrfSkeyFile, "vrf-skey-file", "", "VRF skey file in clear on disk: a cardano-cli skey JSON (cborHex field) or raw CBOR hex (config: vrf-skey.file)")
+	fs.StringVar(&vrfSkeyGpgFile, "vrf-skey-gpg-file", "", "GPG-encrypted VRF skey file (config: vrf-skey.gpg.file); alternative to --vrf-skey-cborhex and --vrf-skey-file")
+	fs.StringVar(&vrfSkeyGpgKeySpec, "vrf-skey-gpg-key", "", "private key to use: key id, fingerprint or identity substring (config: vrf-skey.gpg.key)")
+	fs.StringVar(&vrfSkeyGpgKeyring, "vrf-skey-gpg-keyring", "", "GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.gpg.keyring)")
+	fs.StringVar(&vrfSkeyGpgCommand, "vrf-skey-gpg-command", "", "command that decrypts --vrf-skey-gpg-file when the keyring is 'command': the encrypted file is passed as the last argument, the plaintext must go to stdout (config: vrf-skey.gpg.command; default: 'gpg --batch --quiet --decrypt')")
 	fs.StringVar(&poolIdBech32, "pool-id-bech32", "", "Pool id as bech32 (config: pool-id-bech32)")
 	fs.StringVar(&tz, "tz", "Local", "Time zone for the output (config: tz)")
 	fs.StringVar(&consensusModeStr, "consensus", "cpraos", "Consensus mode: cpraos, tpraos, praos (config: consensus)")
@@ -342,21 +344,35 @@ func consensusModeName(mode consensus.ConsensusMode) string {
 
 // main runs the tool and maps any error to a non-zero exit status, so that
 // scripts can tell success from failure. Error output goes to stderr.
-// vrfSkeyHex resolves the VRF signing-key material: the plaintext CBOR hex
-// from --vrf-skey-cborhex, or the GPG-encrypted file
-// (--vrf-skey-gpg-file / config vrf-skey.file), decrypted in-process with the
-// ProtonMail/go-crypto library. Exactly one of the two.
+// vrfSkeyHex resolves the VRF signing-key material from exactly one of the
+// three sources: the plaintext CBOR hex of --vrf-skey-cborhex, the plaintext
+// file of --vrf-skey-file / config vrf-skey.file (cardano-cli skey JSON or
+// raw CBOR hex), or the GPG-encrypted file of --vrf-skey-gpg-file / config
+// vrf-skey.gpg.file, decrypted in-process with the ProtonMail/go-crypto
+// library. More than one set is an error.
 func vrfSkeyHex() (string, error) {
+	var set []string
 	if vrfSKeyCborHex != "" {
-		if vrfSkeyGpgFile != "" {
-			return "", fmt.Errorf("both --vrf-skey-cborhex and --vrf-skey-gpg-file are set: provide exactly one")
-		}
+		set = append(set, "--vrf-skey-cborhex")
+	}
+	if vrfSkeyFile != "" {
+		set = append(set, "--vrf-skey-file")
+	}
+	if vrfSkeyGpgFile != "" {
+		set = append(set, "--vrf-skey-gpg-file")
+	}
+	if len(set) > 1 {
+		return "", fmt.Errorf("conflicting VRF skey sources (%s): provide exactly one", strings.Join(set, ", "))
+	}
+	switch {
+	case vrfSKeyCborHex != "":
 		return vrfSKeyCborHex, nil
+	case vrfSkeyFile != "":
+		return vrfSkeyFromFile(vrfSkeyFile)
+	case vrfSkeyGpgFile != "":
+		return vrfSkeyFromGpgFile(vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring, gpgPassphrasePrompt)
 	}
-	if vrfSkeyGpgFile == "" {
-		return "", fmt.Errorf("no VRF skey given: pass --vrf-skey-cborhex, or point --vrf-skey-gpg-file / config vrf-skey.file at a GPG-encrypted skey")
-	}
-	return vrfSkeyFromGpgFile(vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring, gpgPassphrasePrompt)
+	return "", fmt.Errorf("no VRF skey given: pass --vrf-skey-cborhex or --vrf-skey-file, or point --vrf-skey-gpg-file / config vrf-skey.gpg.file at a GPG-encrypted skey")
 }
 
 func main() {
@@ -384,8 +400,18 @@ func run() error {
 	}
 	// Fail fast on conflicting key inputs, before any network or passphrase
 	// prompt: vrfSkeyHex re-checks this when the key is actually needed.
-	if vrfSKeyCborHex != "" && vrfSkeyGpgFile != "" {
-		return fmt.Errorf("both --vrf-skey-cborhex and --vrf-skey-gpg-file are set: provide exactly one")
+	var skeySources []string
+	if vrfSKeyCborHex != "" {
+		skeySources = append(skeySources, "--vrf-skey-cborhex")
+	}
+	if vrfSkeyFile != "" {
+		skeySources = append(skeySources, "--vrf-skey-file")
+	}
+	if vrfSkeyGpgFile != "" {
+		skeySources = append(skeySources, "--vrf-skey-gpg-file")
+	}
+	if len(skeySources) > 1 {
+		return fmt.Errorf("conflicting VRF skey sources (%s): provide exactly one", strings.Join(skeySources, ", "))
 	}
 
 	ctx, ctxCancel := context.WithCancel(context.Background())

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -73,4 +74,21 @@ func cborHexFromSkeyBytes(data []byte) (string, error) {
 	}
 	// Not JSON: accept a raw hex payload.
 	return strings.TrimSpace(string(trimmed)), nil
+}
+
+// vrfSkeyFromFile reads a VRF signing key from a plaintext file on disk
+// (--vrf-skey-file / config vrf-skey.file): a cardano-cli skey JSON (its
+// cborHex field) or a raw CBOR-hex file — the same shapes the GPG path
+// accepts once decrypted. The secret itself is a file-permissions matter
+// (keep it 0600, like GnuPG does for secring material).
+func vrfSkeyFromFile(path string) (string, error) {
+	data, err := os.ReadFile(expandHomePath(path))
+	if err != nil {
+		return "", fmt.Errorf("reading the VRF skey file %s: %w", path, err)
+	}
+	cborHex, err := cborHexFromSkeyBytes(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return cborHex, nil
 }

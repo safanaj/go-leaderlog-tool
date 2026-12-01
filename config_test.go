@@ -31,12 +31,60 @@ func saveConfigGlobals(t *testing.T) func() {
 	pool, src, cfgFile, dsn, cert, key, ca := poolIdBech32, dataSourceStr, configFile, dbDSN, dbCertFile, dbKeyFile, dbCACertFile
 	sock, network, f2lb, koiosU := nodeSocket, nodeNetwork, f2lbURL, koiosURL
 	tzS, cons, fS, pf := tz, consensusModeStr, fStr, parallelFactor
-	gpgFile, gpgKey, gpgRing := vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring
+	gpgFile, gpgKey, gpgRing, gpgCmd := vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring, vrfSkeyGpgCommand
+	plainFile, cborHex := vrfSkeyFile, vrfSKeyCborHex
 	return func() {
 		poolIdBech32, dataSourceStr, configFile, dbDSN, dbCertFile, dbKeyFile, dbCACertFile = pool, src, cfgFile, dsn, cert, key, ca
 		nodeSocket, nodeNetwork, f2lbURL, koiosURL = sock, network, f2lb, koiosU
 		tz, consensusModeStr, fStr, parallelFactor = tzS, cons, fS, pf
-		vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring = gpgFile, gpgKey, gpgRing
+		vrfSkeyGpgFile, vrfSkeyGpgKeySpec, vrfSkeyGpgKeyring, vrfSkeyGpgCommand = gpgFile, gpgKey, gpgRing, gpgCmd
+		vrfSkeyFile, vrfSKeyCborHex = plainFile, cborHex
+	}
+}
+
+// TestConfigFlagTildePath pins that a quoted "--config ~/..." resolves:
+// configFilePath expands the tilde itself (no shell involved there).
+func TestConfigFlagTildePath(t *testing.T) {
+	t.Cleanup(saveConfigGlobals(t))
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	p := filepath.Join(dir, "llt.yaml")
+	if err := os.WriteFile(p, []byte("pool-id-bech32: pool1tilde\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := newTestFlags(t, "--config", "~/llt.yaml")
+	if err := loadConfig(fs); err != nil {
+		t.Fatalf("loadConfig via ~ path: %v", err)
+	}
+	if poolIdBech32 != "pool1tilde" {
+		t.Errorf("pool-id-bech32 = %q, want pool1tilde", poolIdBech32)
+	}
+}
+
+// TestExpandHomePath pins the "~" expansion: bare "~", "~/"-prefixed paths,
+// and everything else left alone (including "~user" and a missing HOME).
+func TestExpandHomePath(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+
+	if got := expandHomePath("~"); got != dir {
+		t.Errorf("expandHomePath(~) = %q, want %q", got, dir)
+	}
+	if got := expandHomePath("~/vrf.skey"); got != filepath.Join(dir, "vrf.skey") {
+		t.Errorf("expandHomePath(~/vrf.skey) = %q, want %q", got, filepath.Join(dir, "vrf.skey"))
+	}
+	for _, p := range []string{
+		"/abs/vrf.skey", "rel/vrf.skey", "~user/vrf.skey", "a~b.skey", "", "~notafile",
+	} {
+		if got := expandHomePath(p); got != p {
+			t.Errorf("expandHomePath(%q) = %q, want it unchanged", p, got)
+		}
+	}
+
+	t.Setenv("HOME", "")
+	if got := expandHomePath("~/vrf.skey"); got != "~/vrf.skey" {
+		t.Errorf("expandHomePath with no HOME = %q, want it unchanged", got)
 	}
 }
 
@@ -53,10 +101,12 @@ func writeConfig(t *testing.T, name, content string) string {
 const fullConfigYAML = `
 pool-id-bech32: pool1fromconfig
 vrf-skey:
-  file: /cardano/pool-keys/vrf.skey.gpg
-  key: pool@example.org
-  keyring: /home/operator/.gnupg/secring.gpg
-  command: gpg --batch --quiet --decrypt
+  file: /cardano/pool-keys/vrf.skey
+  gpg:
+    file: /cardano/pool-keys/vrf.skey.gpg
+    key: pool@example.org
+    keyring: /home/operator/.gnupg/secring.gpg
+    command: gpg --batch --quiet --decrypt
 data-source: db
 tz: Europe/Rome
 consensus: tpraos
@@ -90,17 +140,20 @@ func TestLoadConfigFromFile(t *testing.T) {
 	if poolIdBech32 != "pool1fromconfig" {
 		t.Errorf("pool-id-bech32 = %q, want pool1fromconfig", poolIdBech32)
 	}
+	if vrfSkeyFile != "/cardano/pool-keys/vrf.skey" {
+		t.Errorf("vrf-skey.file = %q", vrfSkeyFile)
+	}
 	if vrfSkeyGpgFile != "/cardano/pool-keys/vrf.skey.gpg" {
-		t.Errorf("vrf-skey.file = %q", vrfSkeyGpgFile)
+		t.Errorf("vrf-skey.gpg.file = %q", vrfSkeyGpgFile)
 	}
 	if vrfSkeyGpgKeySpec != "pool@example.org" {
-		t.Errorf("vrf-skey.key = %q", vrfSkeyGpgKeySpec)
+		t.Errorf("vrf-skey.gpg.key = %q", vrfSkeyGpgKeySpec)
 	}
 	if vrfSkeyGpgKeyring != "/home/operator/.gnupg/secring.gpg" {
-		t.Errorf("vrf-skey.keyring = %q", vrfSkeyGpgKeyring)
+		t.Errorf("vrf-skey.gpg.keyring = %q", vrfSkeyGpgKeyring)
 	}
 	if vrfSkeyGpgCommand != "gpg --batch --quiet --decrypt" {
-		t.Errorf("vrf-skey.command = %q", vrfSkeyGpgCommand)
+		t.Errorf("vrf-skey.gpg.command = %q", vrfSkeyGpgCommand)
 	}
 	if dataSourceStr != "db" {
 		t.Errorf("data-source = %q, want db", dataSourceStr)

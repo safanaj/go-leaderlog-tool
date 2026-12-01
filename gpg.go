@@ -66,9 +66,9 @@ const gpgPassphraseEnv = "LLT_GPG_PASSPHRASE"
 // one; the agent and command paths never prompt — their passphrase is the
 // agent's/gpg's own pinentry).
 func vrfSkeyFromGpgFile(file, keySpec, keyringPath string, prompt openpgp.PromptFunction) (string, error) {
-	msg, err := os.ReadFile(file)
+	msg, err := os.ReadFile(expandHomePath(file))
 	if err != nil {
-		return "", fmt.Errorf("reading the encrypted VRF skey: %w", err)
+		return "", fmt.Errorf("reading the encrypted VRF skey %s: %w", file, err)
 	}
 	mode, secringPath := resolveGpgKeyring(keyringPath)
 	if keyringPath == "" {
@@ -163,9 +163,9 @@ func defaultGpgKeyringPath() string {
 
 // gpgKeyringEntities reads a secret keyring in binary or armored form.
 func gpgKeyringEntities(path string) (openpgp.EntityList, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(expandHomePath(path))
 	if err != nil {
-		return nil, fmt.Errorf("reading the GPG secret keyring: %w", err)
+		return nil, fmt.Errorf("reading the GPG secret keyring %s: %w", path, err)
 	}
 	if ents, err := openpgp.ReadKeyRing(bytes.NewReader(data)); err == nil {
 		return ents, nil

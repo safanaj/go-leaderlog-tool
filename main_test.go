@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,105 @@ func TestParseMode(t *testing.T) {
 	}
 	if _, err := parseMode("bogus"); err == nil {
 		t.Error("parseMode(bogus) should fail")
+	}
+}
+
+// TestVrfSkeyFromFile pins the plaintext skey-file source: cardano-cli JSON
+// and raw CBOR hex, plus the failure modes.
+func TestVrfSkeyFromFile(t *testing.T) {
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(i + 1)
+	}
+	want := wantCborHexFor(seed)
+
+	jsonPath := filepath.Join(t.TempDir(), "vrf.skey")
+	if err := os.WriteFile(jsonPath, []byte(skeyJSON(seed)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := vrfSkeyFromFile(jsonPath)
+	if err != nil {
+		t.Fatalf("JSON skey file: %v", err)
+	}
+	if got != want {
+		t.Errorf("JSON skey file = %q, want %q", got, want)
+	}
+
+	hexPath := filepath.Join(t.TempDir(), "vrf.hex")
+	if err := os.WriteFile(hexPath, []byte("  "+want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vrfSkeyFromFile(hexPath); err != nil || got != want {
+		t.Errorf("raw hex file = (%q, %v), want (%q, nil)", got, err, want)
+	}
+
+	// "~" paths resolve like a shell would (config files cannot rely on one).
+	t.Setenv("HOME", filepath.Dir(jsonPath))
+	if got, err := vrfSkeyFromFile("~/" + filepath.Base(jsonPath)); err != nil || got != want {
+		t.Errorf("tilde path = (%q, %v), want (%q, nil)", got, err, want)
+	}
+
+	if _, err := vrfSkeyFromFile(filepath.Join(t.TempDir(), "missing.skey")); err == nil {
+		t.Error("missing file: want an error")
+	}
+	emptyPath := filepath.Join(t.TempDir(), "empty.skey")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vrfSkeyFromFile(emptyPath); err == nil {
+		t.Error("empty file: want an error")
+	}
+}
+
+// TestVrfSkeyHexSourceSelection pins the exactly-one-source rule of
+// vrfSkeyHex across the three sources.
+func TestVrfSkeyHexSourceSelection(t *testing.T) {
+	saved := [4]string{vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile, vrfSkeyGpgKeySpec}
+	t.Cleanup(func() {
+		vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile, vrfSkeyGpgKeySpec = saved[0], saved[1], saved[2], saved[3]
+	})
+
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = byte(2*i + 1)
+	}
+	hexSeed := "5840" + strings.Repeat("00", 32)
+	_ = seed
+	vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile, vrfSkeyGpgKeySpec = "", "", "", ""
+	_, err := vrfSkeyHex()
+	if err == nil || !strings.Contains(err.Error(), "no VRF skey given") {
+		t.Errorf("no source: err = %v, want the no-skey error", err)
+	}
+
+	vrfSKeyCborHex, vrfSkeyFile = hexSeed, "/some/vrf.skey"
+	_, err = vrfSkeyHex()
+	if err == nil || !strings.Contains(err.Error(), "conflicting VRF skey sources") {
+		t.Errorf("cborhex+file: err = %v, want a conflict error", err)
+	}
+
+	vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile = "", "/some/vrf.skey", "/some/vrf.skey.gpg"
+	_, err = vrfSkeyHex()
+	if err == nil || !strings.Contains(err.Error(), "conflicting VRF skey sources") {
+		t.Errorf("file+gpg: err = %v, want a conflict error", err)
+	}
+
+	vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile = hexSeed, "/some/vrf.skey", "/some/vrf.skey.gpg"
+	_, err = vrfSkeyHex()
+	if err == nil || !strings.Contains(err.Error(), "--vrf-skey-cborhex, --vrf-skey-file, --vrf-skey-gpg-file") {
+		t.Errorf("all three: err = %v, want a conflict naming all three", err)
+	}
+
+	vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile = "", "", "/some/vrf.skey.gpg"
+	_, err = vrfSkeyHex()
+	if err == nil || !strings.Contains(err.Error(), "reading the encrypted VRF skey") {
+		t.Errorf("gpg only: err = %v, want it to reach the GPG path (not a conflict)", err)
+	}
+
+	vrfSKeyCborHex, vrfSkeyFile, vrfSkeyGpgFile = "", "", ""
+	got, err := vrfSkeyHex()
+	_ = got
+	if err == nil || !strings.Contains(err.Error(), "no VRF skey given") {
+		t.Errorf("reset: err = %v, want the no-skey error again", err)
 	}
 }
 

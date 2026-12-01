@@ -59,8 +59,12 @@ func NewDBDataSource(ctx context.Context, cfg *dbConfig) (DataSource, error) {
 	if err := checkDBCerts(cfg); err != nil {
 		return nil, err
 	}
+	// pgx opens the TLS material itself from the DSN paths, so the "~"
+	// expansion has to happen here (a "~" in an env/DSN is never expanded
+	// by anything).
 	dsn := fmt.Sprintf("%s sslcert=%s sslkey=%s sslrootcert=%s",
-		strings.TrimSpace(cfg.DSN), cfg.Cert, cfg.Key, cfg.CACert)
+		strings.TrimSpace(cfg.DSN),
+		expandHomePath(cfg.Cert), expandHomePath(cfg.Key), expandHomePath(cfg.CACert))
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("creating the cexplorer connection pool: %w", err)
@@ -85,9 +89,9 @@ func checkDBCerts(cfg *dbConfig) error {
 		return fmt.Errorf("-db-cert-file, -db-key-file and -db-ca-cert-file are all required for -data-source db")
 	}
 	for _, p := range []struct{ flag, path string }{
-		{"-db-cert-file", cfg.Cert},
-		{"-db-key-file", cfg.Key},
-		{"-db-ca-cert-file", cfg.CACert},
+		{"-db-cert-file", expandHomePath(cfg.Cert)},
+		{"-db-key-file", expandHomePath(cfg.Key)},
+		{"-db-ca-cert-file", expandHomePath(cfg.CACert)},
 	} {
 		fi, err := os.Stat(p.path)
 		if err != nil {
