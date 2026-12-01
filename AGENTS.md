@@ -68,6 +68,7 @@ never a float. This matters for exact reproduction.
 | `node.go` | `nodeSource`: a running cardano-node's N2C socket via gouroboros `localstatequery` (tip-derived: serves the current epoch + the three chain-dep-state nonces only; the Mark nonce is the Praos blend `blake2b_256(candidate ‖ lastEpochBlockNonce)`, not the raw `CandidateNonce`). |
 | `f2lb.go` | `f2lbDataSource`: the f2lb website's db-backed `/api/v0` leaderlog endpoints + its node-backed `nonce.next` (see the data-source table). |
 | `timing.go` | Pure slot↔epoch↔time math. Constants: `systemStartUnixEpoch=1506203091`, `EpochLength=432000`, `FirstShelleyEpoch=208`, `SlotInEpochForNextNonce=302400`. |
+| `version.go` | `--version`: `versionString`/`resolveVersion` pick the version from the ldflags value the Makefile injects (`git describe --tags --always --dirty`, so the tag is the source of truth), else the embedded module version (a `go install mod@v0.1` build), else Go's vcs stamp (short hash, `-dirty`), else "unknown". The flag exits in `parseFlags` right after `flag.Parse` — deliberately *before* config resolution, so it answers even with a broken config. |
 | `vrf.go` | `vrfSeedFromCborHex` — extracts the 32-byte VRF seed from the `-vrf-skey-cborhex` input (bare 32-byte, `0x5820` bytestring, `0x5840` 64-byte extended-key bytestring i.e. modern `VrfSigningKey_PraosVRF`, or `0x839820` 3-tuple). Pure-Go VRF (no cgo). Plus `cborHexFromSkeyBytes`: the decrypted-skey payload parser (cardano-cli JSON `cborHex` field or a raw CBOR-hex file) — also the parser behind the plaintext `--vrf-skey-file` source via `vrfSkeyFromFile`. |
 | `main_test.go` | Unit tests: `parseRat`, `parseMode`, `vrfSeedFromCborHex`, the mode-aware VRF input, a parity test asserting the `Prove`+`CheckVRFOutput` pipeline agrees with `IsSlotLeaderFromComponentsWithMode`, and fail-fast tests for the slot sweep (injected `Prove` failure, pre-Shelley epoch rejection, clamped negative `-parallel-factor`). |
 | `config_test.go` | Unit tests for the config layer: every key resolved from a YAML file, the flag > env > config > default precedence, per-run flags not configurable, `--config`/discovery errors and search order. |
@@ -86,7 +87,10 @@ never a float. This matters for exact reproduction.
 
 ## Build / test / run
 
-Toolchain: **Go ≥ 1.26.11** is required (gouroboros v0.220.4). The repo sets
+The build stamps the git-derived version into the binary
+(`VERSION ?= $(shell git describe --tags --always --dirty)`; release tags
+like `v0.1` are the version source — `llt --version` prints it, see
+`version.go`). Toolchain: **Go ≥ 1.26.11** is required (gouroboros v0.220.4). The repo sets
 `GOTOOLCHAIN=auto` so the correct toolchain is fetched automatically. A system
 `go1.26.11` is already present.
 
@@ -103,7 +107,7 @@ Koios, db parity, and node). Env knobs: `SMOKE_EPOCH`, `SMOKE_POOL`,
 `SMOKE_VRF_SEED`, `KOIOS_API_URL`, `SMOKE_DB=1` + `SMOKE_DB_{CERT,KEY,CA}`
 (+ optional `SMOKE_DB_DSN`, `SMOKE_DB_EPOCH`), `SMOKE_NODE_SOCKET`.
 
-CLI flags (see `llt -h`): `-vrf-skey-cborhex`, `-vrf-skey-file` (plaintext
+CLI flags (see `llt -h`): `-version`, `-vrf-skey-cborhex`, `-vrf-skey-file` (plaintext
 skey file on disk), `-vrf-skey-gpg-file` /
 `-vrf-skey-gpg-key` / `-vrf-skey-gpg-keyring` / `-vrf-skey-gpg-command`
 (the GPG-encrypted skey; the three sources are mutually exclusive),
@@ -387,6 +391,14 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
   deliberate softening of the earlier "no plaintext in config" rule:
   a path is a reference like the encrypted one, permissions are the
   user's file hygiene.
+- **`--version` flag** (2026-12): prints `llt <version>` and exits 0 before
+  any config resolution (a broken config must not hide the version). The
+  version comes from the Makefile's ldflags injection (`git describe` —
+  `v0.1` on the tagged release, `v0.1-N-g<hash>` after, short hash before
+  any tag), else the module version Go embeds for `go install
+  mod@vX.Y.Z` builds, else the vcs stamp a plain `go build` records. Tag
+  releases as `vX.Y`; local tags are NOT seen by plain `go build` — only
+  `make` (or `go install @version`) turns the tag into the printed value.
 - **Data sources abstracted** (PLAN.md): all external reads now go through the
   `DataSource` interface — koios (default, unchanged output), a cexplorer
   Postgres source (`db`, pgx/v5 + client-cert TLS, the verified SQL), and a

@@ -53,6 +53,34 @@ func TestParseMode(t *testing.T) {
 	}
 }
 
+// TestResolveVersion pins the version resolution chain: the ldflags value
+// (make build) wins, then the module version of a `go install mod@vX.Y.Z`
+// build, then the vcs stamp (short hash, -dirty), else "unknown".
+func TestResolveVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, injected, mainVersion, rev, modified, want string
+	}{
+		{"ldflags wins", "v0.1", "v0.0.0-x", "deadbeef", "false", "v0.1"},
+		{"go install version", "", "v0.1", "", "false", "v0.1"},
+		{"devel is not a version", "", "(devel)", "", "false", "unknown"},
+		{"vcs hash, short already", "", "(devel)", "c27a1d7", "false", "c27a1d7"},
+		{"vcs hash, long is truncated", "", "(devel)", "c27a1d77a8b01234", "false", "c27a1d77"},
+		{"vcs hash, dirty", "", "(devel)", "c27a1d77a8b0", "true", "c27a1d77-dirty"},
+		{"vcs hash, no modified info", "", "(devel)", "c27a1d77a8b0", "", "c27a1d77"},
+		{"nothing", "", "", "", "", "unknown"},
+	} {
+		if got := resolveVersion(tc.injected, tc.mainVersion, tc.rev, tc.modified); got != tc.want {
+			t.Errorf("%s: resolveVersion(%q, %q, %q, %q) = %q, want %q",
+				tc.name, tc.injected, tc.mainVersion, tc.rev, tc.modified, got, tc.want)
+		}
+	}
+	// versionString in a test binary: no ldflags, so it falls back to the
+	// embedded build info - it must still resolve to something non-empty.
+	if v := versionString(); v == "" {
+		t.Error("versionString() is empty")
+	}
+}
+
 // TestVrfSkeyFromFile pins the plaintext skey-file source: cardano-cli JSON
 // and raw CBOR hex, plus the failure modes.
 func TestVrfSkeyFromFile(t *testing.T) {

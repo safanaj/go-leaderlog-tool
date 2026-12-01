@@ -379,7 +379,7 @@ client-certificate TLS.
 ## Usage
 
 ```
-Usage of llt:
+Usage of ./llt:
       --all                           compute for all epochs
       --config string                 YAML config file (default: ./llt.yaml or <user config dir>/llt/config.yaml, if present)
       --consensus string              Consensus mode: cpraos, tpraos, praos (config: consensus) (default "cpraos")
@@ -400,13 +400,13 @@ Usage of llt:
       --pool-id-bech32 string         Pool id as bech32 (config: pool-id-bech32)
       --prev                          compute for previous epoch
       --tz string                     Time zone for the output (config: tz) (default "Local")
+      --version                       print the version and exit
       --vrf-skey-cborhex string       VRF skey as CBOR hex (or use --vrf-skey-file / --vrf-skey-gpg-file)
       --vrf-skey-file string          VRF skey file in clear on disk: a cardano-cli skey JSON (cborHex field) or raw CBOR hex (config: vrf-skey.file)
       --vrf-skey-gpg-command string   command that decrypts --vrf-skey-gpg-file when the keyring is 'command': the encrypted file is passed as the last argument, the plaintext must go to stdout (config: vrf-skey.gpg.command; default: 'gpg --batch --quiet --decrypt')
       --vrf-skey-gpg-file string      GPG-encrypted VRF skey file (config: vrf-skey.gpg.file); alternative to --vrf-skey-cborhex and --vrf-skey-file
       --vrf-skey-gpg-key string       private key to use: key id, fingerprint or identity substring (config: vrf-skey.gpg.key)
-      --vrf-skey-gpg-keyring string   GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.gpg.keyring)
-```
+      --vrf-skey-gpg-keyring string   GPG secret keyring: a secring file, 'agent' (the running gpg-agent decrypts via its PKDECRYPT), or 'command' (run --vrf-skey-gpg-command); unset auto-resolves agent → command → the default secring (config: vrf-skey.gpg.keyring)```
 
 Epoch selection: `--current` (default), `--prev`, `--next`, `--all`
 (prev+current+next), or `--epoch-no N` for any past epoch (Shelley onward —
@@ -415,6 +415,10 @@ enough along (slot 302,400+) for the candidate nonce to be computable.
 Quirk (intentional): passing `--prev` or `--next` **without** `--all`
 disables `--current`. `--only-nonce` prints just the nonce(s) and needs no
 VRF key at all — handy for monitoring.
+
+`llt --version` prints the version: `v0.1` when built (`make`) from the
+tagged release commit, `v0.1-3-g<hash>` a few commits later, or the commit
+hash when built from an untagged checkout — the tag is the source of truth.
 
 Examples:
 

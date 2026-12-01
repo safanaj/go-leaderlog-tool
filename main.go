@@ -25,6 +25,7 @@ var (
 	vrfSkeyGpgKeySpec                    string
 	vrfSkeyGpgKeyring, vrfSkeyGpgCommand string
 	onlyNonce, all, prev, current, next  bool
+	versionRequested                     bool
 	parallelFactor, epochNo              int
 	consensusModeStr                     string
 	fStr                                 string
@@ -54,6 +55,7 @@ func registerFlags(fs *flag.FlagSet) {
 	fs.StringVar(&tz, "tz", "Local", "Time zone for the output (config: tz)")
 	fs.StringVar(&consensusModeStr, "consensus", "cpraos", "Consensus mode: cpraos, tpraos, praos (config: consensus)")
 	fs.StringVar(&fStr, "f", "1/20", "Active slot coefficient f as a rational (e.g. 1/20 or 0.05; config: f)")
+	fs.BoolVar(&versionRequested, "version", false, "print the version and exit")
 	fs.BoolVar(&onlyNonce, "only-nonce", false, "just get nonce")
 	fs.BoolVar(&all, "all", false, "compute for all epochs")
 	fs.BoolVar(&prev, "prev", false, "compute for previous epoch")
@@ -80,6 +82,12 @@ func registerFlags(fs *flag.FlagSet) {
 func parseFlags() {
 	registerFlags(flag.CommandLine)
 	flag.Parse()
+	// --version answers before any config resolution: it must work even when
+	// the config file is broken or absent.
+	if versionRequested {
+		fmt.Println("llt", versionString())
+		os.Exit(0)
+	}
 	if err := loadConfig(flag.CommandLine); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

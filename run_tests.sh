@@ -58,7 +58,7 @@ check "go test" go test -count=1 ./...
 
 # --- 4. build the llt executable ------------------------------------------
 step "build ./llt"
-if go build -o llt .; then
+if go build -ldflags "-X main.version=$(git describe --tags --always --dirty 2>/dev/null)" -o llt .; then
   pass "build ./llt ($(du -h llt | cut -f1))"
 else
   fail "build ./llt"; rc=1

@@ -15,6 +15,12 @@ BINARY     := llt
 PKG        := .
 GO         := go
 
+# Version stamped into the binary (`llt --version`): git describe derives it
+# from the release tags (v0.1 on the tagged commit, v0.1-N-g<hash> afterwards,
+# -dirty when the tree is modified, short hash before the first tag). A
+# non-make `go build` still gets a sensible version from what Go embeds.
+VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null)
+
 # gouroboros v0.220.4 requires go >= 1.26.11; let the toolchain auto-select it.
 export GOTOOLCHAIN := auto
 
@@ -22,9 +28,9 @@ export GOTOOLCHAIN := auto
 
 all: build
 
-## build: compile the llt executable
+## build: compile the llt executable (with the git-derived version)
 build:
-	$(GO) build -o $(BINARY) $(PKG)
+	$(GO) build -ldflags "-X main.version=$(VERSION)" -o $(BINARY) $(PKG)
 
 ## test: run unit tests (E34 / consensus parity)
 test:
