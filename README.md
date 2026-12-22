@@ -525,11 +525,15 @@ make clean
 - **Unit tests:** the `Prove` + `CheckVRFOutput` pipeline is asserted equal to
   gouroboros's one-shot `IsSlotLeaderFromComponentsWithMode`; every data
   source is tested against httptest fixtures (Koios, f2lb, the nonce HTTP
-  endpoint), including 404/5xx error mappings; the slot sweep is fail-fast
+  endpoint), including 404/5xx error mappings; the node source is pinned
+  hermetically over a pre-fired tip snapshot (Set-only stake snapshots,
+  tip-derived errors, unknown-pool diagnostics); the slot sweep is fail-fast
   (a transient error aborts the run rather than silently dropping a slot).
 - `run_tests.sh` is the CI-style wrapper, with opt-in live smoke tests driven
   by `SMOKE_EPOCH`, `SMOKE_POOL`, `SMOKE_VRF_SEED`, `SMOKE_DB=1`,
-  `SMOKE_NODE_SOCKET`, etc.
+  `SMOKE_NODE_SOCKET`, etc. — including the parity diffs (koios↔db,
+  koios↔f2lb, and node↔db at the current epoch when the node socket and the
+  db credentials are both given).
 
 ## Development notes
 

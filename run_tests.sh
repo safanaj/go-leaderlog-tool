@@ -18,7 +18,10 @@
 #   SMOKE_DB=1        run the db data-source smoke (needs SMOKE_DB_{CERT,KEY,CA};
 #                     optional SMOKE_DB_DSN, SMOKE_DB_EPOCH; with SMOKE_EPOCH +
 #                     SMOKE_POOL + SMOKE_VRF_SEED also diffs koios vs db parity)
-#   SMOKE_NODE_SOCKET run the node data-source smoke against this N2C socket
+#   SMOKE_NODE_SOCKET run the node data-source smoke against this N2C socket;
+#                     combined with SMOKE_DB=1 it also diffs node vs db parity
+#                     at the current epoch (nonce only, or full summaries
+#                     with SMOKE_POOL + SMOKE_VRF_SEED)
 #   SMOKE_F2LB=1     run the f2lb data-source smoke (optional F2LB_API_URL,
 #                     default https://f2lb.bardels.me/api/v0; with SMOKE_EPOCH +
 #                     SMOKE_POOL + SMOKE_VRF_SEED also diffs koios vs f2lb parity)
@@ -122,8 +125,10 @@ if [ -n "${SMOKE_DB:-}" ]; then
 
     if [ -n "${SMOKE_EPOCH:-}" ] && [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
       step "smoke: koios vs db parity (epoch ${SMOKE_EPOCH})"
-      koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
-      db_out=$(./llt "${db_flags[@]}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+      # || true: under set -e a failing capture would abort the script
+      # instead of showing the diff below.
+      koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
+      db_out=$(./llt "${db_flags[@]}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
       if [ "${koios_out}" = "${db_out}" ]; then
         pass "smoke: koios and db summaries are identical"
       else
@@ -147,6 +152,48 @@ if [ -n "${SMOKE_NODE_SOCKET:-}" ]; then
     fail "smoke: expected 64-hex node nonce, got: ${nonce:-<empty>}"
     rc=1
   fi
+
+  # node vs db parity, current epoch: the node source is tip-derived, so
+  # both sides run --current through the "Set" stake snapshot (the db side
+  # needs db-sync reasonably caught up with the node tip). Without
+  # SMOKE_POOL/SMOKE_VRF_SEED only the current-epoch nonce is compared; with
+  # them the full leader summaries are diffed.
+  if [ -n "${SMOKE_DB:-}" ]; then
+    if [ -z "${SMOKE_DB_CERT:-}" ] || [ -z "${SMOKE_DB_KEY:-}" ] || [ -z "${SMOKE_DB_CA:-}" ]; then
+      fail "smoke node/db parity: SMOKE_DB_CERT, SMOKE_DB_KEY and SMOKE_DB_CA are required with SMOKE_DB=1"
+      rc=1
+    else
+      db_flags=(--data-source db --db-cert-file "${SMOKE_DB_CERT}" --db-key-file "${SMOKE_DB_KEY}" --db-ca-cert-file "${SMOKE_DB_CA}")
+      if [ -n "${SMOKE_DB_DSN:-}" ]; then
+        db_flags+=(--db-dsn "${SMOKE_DB_DSN}")
+      fi
+
+      if [ -z "${SMOKE_POOL:-}" ] || [ -z "${SMOKE_VRF_SEED:-}" ]; then
+        step "smoke: node vs db nonce parity (current epoch)"
+        node_nonce=$(./llt --data-source node --node-socket "${SMOKE_NODE_SOCKET}" --only-nonce 2>/dev/null || true)
+        db_nonce=$(./llt "${db_flags[@]}" --only-nonce 2>/dev/null || true)
+        if [ -n "${node_nonce}" ] && [ "${node_nonce}" = "${db_nonce}" ]; then
+          pass "smoke: node and db current-epoch nonces are identical (${node_nonce})"
+        else
+          fail "smoke: node and db nonces differ (node: ${node_nonce:-<empty>}, db: ${db_nonce:-<empty>})"
+          rc=1
+        fi
+      else
+        step "smoke: node vs db parity (current epoch, pool ${SMOKE_POOL})"
+        # || true: under set -e a failing capture would abort the script
+        # instead of showing the diff below.
+        node_out=$(./llt --data-source node --node-socket "${SMOKE_NODE_SOCKET}" --current --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
+        db_out=$(./llt "${db_flags[@]}" --current --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
+        if [ "${node_out}" = "${db_out}" ]; then
+          pass "smoke: node and db summaries are identical"
+        else
+          fail "smoke: node and db summaries differ"
+          diff <(printf '%s\n' "${node_out}") <(printf '%s\n' "${db_out}") | head -20 || true
+          rc=1
+        fi
+      fi
+    fi
+  fi
 else
   step "smoke node: SKIPPED (set SMOKE_NODE_SOCKET to run)"
 fi
@@ -165,8 +212,8 @@ if [ -n "${SMOKE_F2LB:-}" ]; then
 
   if [ -n "${SMOKE_EPOCH:-}" ] && [ -n "${SMOKE_POOL:-}" ] && [ -n "${SMOKE_VRF_SEED:-}" ]; then
     step "smoke: koios vs f2lb parity (epoch ${SMOKE_EPOCH})"
-    koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
-    f2lb_out=$(./llt --data-source f2lb --f2lb-url "${f2lb_url}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1)
+    koios_out=$(./llt --data-source koios --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
+    f2lb_out=$(./llt --data-source f2lb --f2lb-url "${f2lb_url}" --epoch-no "${SMOKE_EPOCH}" --pool-id-bech32 "${SMOKE_POOL}" --vrf-skey-cborhex "${SMOKE_VRF_SEED}" 2>&1 || true)
     if [ "${koios_out}" = "${f2lb_out}" ]; then
       pass "smoke: koios and f2lb summaries are identical"
     else

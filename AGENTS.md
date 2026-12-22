@@ -81,6 +81,7 @@ never a float. This matters for exact reproduction.
 | `cardano_test.go` | Unit tests for `eta0FromHTTP` (httptest server: 200 trim, 404 → "not yet", 5xx/transport/timeout → error, never a panic). |
 | `f2lb_test.go` | Unit tests for the f2lb data source against an httptest fixture of the website's `/api/v0` leaderlog endpoints (happy paths, 404/503 mappings — see the website's error contract in `f2lb.go` — nonce.next 404 → `""`, malformed JSON / bad stake strings, URL validation, constructor ping failure). |
 | `koios_test.go` | End-to-end tests of `koiosDataSource` against an httptest Koios fixture (raw epoch reads, typed pool reads, the `koiosURL` override → client-option mapping, `parseNetwork`). |
+| `node_test.go` | Hermetic `DataSource` tests for the node source over a pre-fired tip snapshot (current epoch served in full, E-1 nonce-only with zero stake, the loud tip-derived error, Set-only stake snapshots so Go/Mark stay absent, unknown/malformed-pool diagnostics), the next-nonce blend golden values (recorded live at epoch 670 and cross-validated), and the opt-in live `TestNodeProbe` (`NODE_PROBE=1`). |
 | `db_test.go` | `checkDBCerts` TLS-material validation + `newDataSource` selection errors incl. the missing-DSN startup error (no live DB needed). |
 
 `go build ./...` ignores `unused/` (its nested `test_rs` has its own `go.mod`).
@@ -110,9 +111,13 @@ make clean
 ```
 
 `run_tests.sh` is a CI-style wrapper (same checks + opt-in live smoke tests:
-Koios, db parity, and node). Env knobs: `SMOKE_EPOCH`, `SMOKE_POOL`,
-`SMOKE_VRF_SEED`, `KOIOS_API_URL`, `SMOKE_DB=1` + `SMOKE_DB_{CERT,KEY,CA}`
-(+ optional `SMOKE_DB_DSN`, `SMOKE_DB_EPOCH`), `SMOKE_NODE_SOCKET`.
+Koios, db, f2lb, node, and their parity diffs — koios↔db and koios↔f2lb for a
+`SMOKE_EPOCH` epoch, node↔db at the current epoch). Env knobs: `SMOKE_EPOCH`,
+`SMOKE_POOL`, `SMOKE_VRF_SEED`, `KOIOS_API_URL`, `SMOKE_DB=1` +
+`SMOKE_DB_{CERT,KEY,CA}` (+ optional `SMOKE_DB_DSN`, `SMOKE_DB_EPOCH`),
+`SMOKE_NODE_SOCKET` (with `SMOKE_DB=1` also diffs the node↔db current-epoch
+parity — nonce-only, or full summaries with `SMOKE_POOL`+`SMOKE_VRF_SEED`),
+`SMOKE_F2LB=1`.
 
 CLI flags (see `llt -h`): `-version`, `-vrf-skey-cborhex`, `-vrf-skey-file` (plaintext
 skey file on disk), `-vrf-skey-gpg-file` /
@@ -155,7 +160,10 @@ default; see `config.go`).
 Parity (verified 2026-11, `run_tests.sh` + PLAN.md §5 step 7): koios == db for
 a past epoch (full JSON diff), and node == db == koios for the current epoch.
 f2lb == koios == db for the current epoch and `--all` (PLAN.md §13.5, full
-JSON diffs, 2026-11-29 — against the deployed website the same day).
+JSON diffs, 2026-11-29 — against the deployed website the same day). The
+node↔db current-epoch parity is re-runnable on demand: `SMOKE_NODE_SOCKET=…
+SMOKE_DB=1 … ./run_tests.sh` (nonce-only, or full summaries with
+`SMOKE_POOL`/`SMOKE_VRF_SEED`).
 
 ## Dependencies (and why each exists)
 
@@ -435,6 +443,17 @@ JSON diffs, 2026-11-29 — against the deployed website the same day).
   `nonce.next` for the early candidate nonce. `eta0FromHTTP` was generalized
   to `eta0FromURL` for this. Parity: f2lb == koios == db (full-JSON diffs,
   current epoch + `--all`). The consensus core did not change.
+- **Node-source unit tests + automated node↔db parity smoke** (2026-12): the
+  node source's `DataSource` behavior is pinned hermetically in `node_test.go`
+  (a pre-fired `sync.Once` tip snapshot: current epoch served in full, E-1
+  nonce-only, the loud tip-derived error, Set-only stake snapshots so Go/Mark
+  stay absent, unknown/malformed-pool diagnostics — no socket needed), and
+  the manually-verified node==db current-epoch parity became an opt-in smoke
+  in `run_tests.sh`: `SMOKE_NODE_SOCKET` + `SMOKE_DB=1` diffs the nonce only,
+  or the full leader summaries with `SMOKE_POOL`+`SMOKE_VRF_SEED`. While
+  there, the smoke's parity output captures got `|| true` — under `set -e` a
+  failing capture used to abort the whole script instead of showing the diff
+  (the failure the parity exists to report).
 
 ## `unused/` (gitignored; ~1.5 GB, not part of the build)
 
